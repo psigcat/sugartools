@@ -400,11 +400,13 @@ class SectionsDbTool():
 
             vlayer_planta = self.create_dblayer(sec, where_query, layer_type, "3d")
             if vlayer_planta:
-                self.slice_layer_ortho_oblique(sec, vlayer_planta, layer_type, "3d")
-            vlayer_sec = self.create_dblayer(sec, where_query, layer_type)
+                print(vlayer_planta.name())
+                self.slice_layer_oblique(sec, vlayer_planta, layer_type, "3d")
+            vlayer_sec = self.create_dblayer(sec, where_query, layer_type, "3d")
             vlayer_rotated = self.layer_rotate(vlayer_sec)
-            if vlayer_rotated:
-                self.slice_layer_ortho_oblique(sec, vlayer_rotated, layer_type, "2d")
+            vlayer_rotated_2d = self.layer_3d_to_2d(vlayer_rotated, sec)
+            if vlayer_rotated_2d:
+                self.slice_layer_oblique(sec, vlayer_rotated_2d, layer_type, "2d")
             return
 
         if self.parent.dlg.section_ew_db.isChecked():
@@ -430,7 +432,7 @@ class SectionsDbTool():
 
     def layer_rotate(self, layer):
         """
-        Rotates a layer of 2D point clockwise by `angle` (in degrees) around (origin_x, origin_y).
+        Rotates a layer of points clockwise by `angle` (in degrees) around (origin_x, origin_y).
         """
         angle = self.get_angle()
         origin_x = self.parent.dlg.anchorpoint_x2_db.value()
@@ -448,6 +450,35 @@ class SectionsDbTool():
 
         result = processing.run("native:rotatefeatures", params)
         return result['OUTPUT']
+
+
+    def layer_3d_to_2d(self, layer3d, section_type):
+        """
+        Converts a pointz layer into a point layer using x or y coord together with the z coord.
+        """
+        if section_type == 'EW':
+            expr = "make_point(x($geometry), z($geometry))"
+        elif section_type == 'NS':
+            expr = "make_point(y($geometry), z($geometry))"
+        else:
+            raise ValueError(f"Invalid section_type={section_type}. Expected 'EW' or 'NS'.")
+
+        result = processing.run(
+            "native:geometrybyexpression",
+            {
+                "INPUT": layer3d,
+                "OUTPUT_GEOMETRY": 2,
+                "WITH_Z": False,
+                "WITH_M": False,
+                "EXPRESSION": expr,
+                "OUTPUT": "memory:",
+            }
+        )
+
+        layer2d = result["OUTPUT"]
+        layer2d.setName(f"{layer3d.name()}")
+
+        return layer2d
 
 
     def limit_projection(self, where_query):
@@ -980,7 +1011,7 @@ class SectionsDbTool():
         self.parent.dlg.anchorpoint_y2_db.clear()
 
 
-    def slice_layer_ortho_oblique(self, section_type, layer, layer_type, geom_type):
+    def slice_layer_oblique(self, section_type, layer, layer_type, geom_type):
         """Creates a single slice as memory layers based on an oblique baseline."""
         if not self.is_anchor_points():
             self.parent.dlg.messageBar.pushMessage("You must specify anchor points.", level=Qgis.Critical, duration=3)
