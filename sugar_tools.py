@@ -31,7 +31,7 @@ import os
 
 from .utils import utils
 from .utils_dblayer import DbLayerTool
-from .sugar_tools_dialog import SugarToolsDialog
+from .ui.sugar_tools_dialog import SugarToolsDialog
 from .tool1_sections import SectionsTool
 from .tool1_sections_db import SectionsDbTool
 from .tool2_structures import StructuresTool
