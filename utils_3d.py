@@ -27,8 +27,8 @@ class utils_3d:
 
 		#i = 0
 		for block2d in blocks2d_layer.getFeatures():
-			progress = self.parent.sectionsdb_tool.progress
-			progress.setValue(progress.value() + 1)
+			# progress = self.parent.sectionsdb_tool.progress
+			# progress.setValue(progress.value() + 1)
 
 			dib_pieza = block2d["dib_pieza"]
 			points = self.get_points_3d(points_layer, dib_pieza)
