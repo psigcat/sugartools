@@ -1,7 +1,14 @@
-from qgis.PyQt.QtCore import Qt
-from qgis.PyQt.QtWidgets import QProgressBar, QWidget, QVBoxLayout, QHBoxLayout, QCheckBox, QLabel, QScrollArea
+from qgis.PyQt.QtCore import Qt, QCoreApplication, QEventLoop
+from qgis.PyQt.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QCheckBox, QLabel, QScrollArea
 from qgis.gui import QgsExpressionBuilderDialog
-from qgis.core import Qgis, QgsProject, QgsVectorLayer, QgsDataSourceUri, QgsSymbol, QgsMarkerSymbol, QgsSimpleFillSymbolLayer, QgsRendererCategory, QgsCategorizedSymbolRenderer, QgsLayerTreeLayer, QgsLayerTreeNode, QgsLayerTreeGroup, QgsExpressionContextUtils, QgsFeatureRequest, QgsExpressionContext, QgsProviderRegistry, QgsFeature, QgsLayout, QgsExpression, QgsWkbTypes, QgsCoordinateReferenceSystem, QgsGeometry, QgsPointXY
+from qgis.core import (
+    Qgis, QgsApplication, QgsTask, QgsProject, QgsVectorLayer, QgsDataSourceUri,
+    QgsSymbol, QgsMarkerSymbol, QgsSimpleFillSymbolLayer, QgsRendererCategory,
+    QgsCategorizedSymbolRenderer, QgsLayerTreeLayer, QgsLayerTreeNode,
+    QgsLayerTreeGroup, QgsExpressionContextUtils, QgsFeatureRequest,
+    QgsExpressionContext, QgsProviderRegistry, QgsFeature, QgsLayout,
+    QgsExpression, QgsWkbTypes, QgsCoordinateReferenceSystem, QgsGeometry, QgsPointXY, QgsProcessingFeedback
+)
 
 import math
 import os
@@ -13,6 +20,7 @@ from .utils import utils
 from .utils_3d import utils_3d
 from .utils_database import utils_database
 
+_EXCLUDE_USER_INPUT = getattr(QEventLoop, "ProcessEventsFlag", QEventLoop).ExcludeUserInputEvents
 
 FIELDS_MANDATORY = ["sections_db", "workspace_db", "sections_thickness_db"]
 COMBO_SELECT = "(Select)"
@@ -34,9 +42,21 @@ class SectionsDbTool():
         self.parent = parent
         self.databases = {}
         self.workspace_path = None
+        self._db_load_task = None  # Keep reference so Python GC doesn't destroy running QgsTask
 
         self.utils = utils(self.parent)
         self.utils_3d = utils_3d(self.parent)
+
+
+    def _pump_ui(self):
+        if getattr(self.parent, "spinner", None) is not None:
+            self.parent.spinner.pump()
+
+    def _make_feedback(self) -> QgsProcessingFeedback:
+        fb = QgsProcessingFeedback()
+        if getattr(self.parent, "spinner", None) is not None:
+            fb.progressChanged.connect(lambda _p: self.parent.spinner.pump())
+        return fb
 
 
     def setup(self):
@@ -52,6 +72,9 @@ class SectionsDbTool():
         self.utils.fill_db_combo(self.parent.dlg.sections_db, self.databases)
 
         self.parent.dlg.sections_db.currentIndexChanged.connect(self.sections_db_loaded)
+        self.parent.dlg.delimitation_db.currentIndexChanged.connect(
+            lambda: self.get_limit_area(self.parent.dlg.delimitation_db.currentText())
+        )
         self.parent.dlg.filter_expr_btn_db.clicked.connect(self.open_expr_builder)
 
         self.parent.dlg.anchorpoint_x1_db.valueChanged.connect(lambda:self.set_angle())
@@ -99,7 +122,6 @@ class SectionsDbTool():
         date = date.replace(" ", "_").replace(":", "-")
         sec_folder = f"Sec_{cave}_{thickness}_{limit}_{date}"
         
-        path = path
         if folder:
             path = os.path.join(path, folder)
 
@@ -129,7 +151,6 @@ class SectionsDbTool():
         symbology_files = [f for f in os.listdir(symbology_path) if os.path.isfile(os.path.join(symbology_path, f)) and f.startswith(filter)]
         symbology_files.sort()
         for file in symbology_files:
-            #self.parent.dlg.symbologies.addItem(file[:-4])
             widget.addItem(file)
 
 
@@ -144,7 +165,7 @@ class SectionsDbTool():
     def connect_db(self):
         """ make db connection """
 
-        if not self.parent.dlg.sections_db.currentData()["value"]:
+        if not self.parent.dlg.sections_db.currentData() or not self.parent.dlg.sections_db.currentData()["value"]:
             self.parent.dlg.messageBar.pushMessage("Please select a database connection", level=Qgis.Warning, duration=3)
             return False
 
@@ -157,36 +178,83 @@ class SectionsDbTool():
 
 
     def sections_db_loaded(self):
-        """ trigger events after db connection loaded """
+        """ trigger heavy DB metadata queries in background QgsTask so spinner moves freely """
 
         if not self.connect_db():
             return
 
+        db_cfg = self.databases[self.parent.dlg.sections_db.currentData()["value"]]
+        plugin_dir = self.parent.plugin_dir
+
+        self.parent.dlg.delimitation_db.blockSignals(True)
         self.parent.dlg.delimitation_db.clear()
         self.parent.dlg.delimitation_db.addItem("None")
-        self.get_delimitation()
-        self.get_xy_minmax()
-        self.get_cmateria_values()
-        isOrthogonal = self.parent.dlg.radioDistOrthogonal_db.isChecked()
-        self.parent.dlg.groupLimitProjection_db.setEnabled(isOrthogonal)
+        self.parent.dlg.delimitation_db.blockSignals(False)
+        self.parent.dlg.delimitation_db.setEnabled(False)
+
+        self.parent.spinner.start()
+
+        def _fetch_metadata(task: QgsTask):
+            # Dedicated connection inside worker thread -> 100% smooth 60 FPS spinner!
+            worker_db = utils_database(plugin_dir, db_cfg)
+            worker_db.open_database()
+
+            delim_rows = worker_db.get_rows("SELECT nom_acotacion FROM acotacion_areas") or []
+            minmax_rows = worker_db.get_rows(
+                f"SELECT MIN({COORDX}), MIN({COORDY}), MAX({COORDX}), MAX({COORDY}) FROM {TABLE_NAME}"
+            ) or []
+            mat_rows = worker_db.get_rows(f"SELECT distinct(nom_cmateria) FROM {TABLE_NAME}") or []
+
+            return {
+                "delimitations": [str(r[0]) for r in delim_rows],
+                "minmax": list(minmax_rows[0]) if minmax_rows else [0, 0, 0, 0],
+                "materials": [str(r[0]) for r in mat_rows],
+            }
+
+        def _on_metadata_ready(exception, data=None):
+            self.parent.spinner.stop()
+            if exception is not None or data is None:
+                self.parent.dlg.messageBar.pushMessage(
+                    f"Database query error: {exception}", level=Qgis.Critical, duration=5
+                )
+                return
+
+            if data["delimitations"]:
+                self.parent.dlg.delimitation_db.blockSignals(True)
+                for name in data["delimitations"]:
+                    self.parent.dlg.delimitation_db.addItem(name)
+                self.parent.dlg.delimitation_db.blockSignals(False)
+                self.parent.dlg.delimitation_db.setEnabled(True)
+
+            self.populate_projection_area(data["minmax"])
+            self.populate_cmateria(data["materials"])
+            isOrthogonal = self.parent.dlg.radioDistOrthogonal_db.isChecked()
+            self.parent.dlg.groupLimitProjection_db.setEnabled(isOrthogonal)
+
+        self._db_load_task = QgsTask.fromFunction(
+            "Loading section database metadata",
+            _fetch_metadata,
+            on_finished=_on_metadata_ready,
+        )
+        QgsApplication.taskManager().addTask(self._db_load_task)
 
 
     def get_delimitation(self):
         """ get nom_acotacion from db connection """
 
-        sql_query = f"""
+        sql_query = """
             SELECT nom_acotacion
             FROM acotacion_areas
         """
 
         records = self.dblayer_db_obj.get_rows(sql_query)
         if records:
+            self.parent.dlg.delimitation_db.blockSignals(True)
             for row in records:
                 name = str(row[0])
                 self.parent.dlg.delimitation_db.addItem(name)
-
+            self.parent.dlg.delimitation_db.blockSignals(False)
             self.parent.dlg.delimitation_db.setEnabled(True)
-            self.parent.dlg.delimitation_db.currentIndexChanged.connect(lambda:self.get_limit_area(self.parent.dlg.delimitation_db.currentText()))
             return
 
         self.parent.dlg.delimitation_db.setEnabled(False)
@@ -206,17 +274,17 @@ class SectionsDbTool():
                 self.populate_projection_area(row)
                 return
 
-        self.populate_projection_area([0,0,0,0])
+        self.populate_projection_area([0, 0, 0, 0])
 
 
     def get_limit_area(self, name=None):
         """ get acotacion_areas values from db connection """
 
-        if name == "None":
+        if not name or name == "None":
             self.get_xy_minmax()
             return
 
-        sql_query = f"""
+        sql_query = """
             SELECT coord_x_min, coord_x_max, coord_y_min, coord_y_max
             FROM acotacion_areas
         """
@@ -232,16 +300,16 @@ class SectionsDbTool():
                 self.populate_projection_area(row)
                 return
 
-        self.populate_projection_area([0,0,0,0])
+        self.populate_projection_area([0, 0, 0, 0])
 
 
     def populate_projection_area(self, row: list):
         """ populate projection_area fields """
 
-        self.parent.dlg.limit_xmin_db.setValue(row[0])
-        self.parent.dlg.limit_xmax_db.setValue(row[1])
-        self.parent.dlg.limit_ymin_db.setValue(row[2])
-        self.parent.dlg.limit_ymax_db.setValue(row[3])
+        self.parent.dlg.limit_xmin_db.setValue(row[0] or 0)
+        self.parent.dlg.limit_xmax_db.setValue(row[1] or 0)
+        self.parent.dlg.limit_ymin_db.setValue(row[2] or 0)
+        self.parent.dlg.limit_ymax_db.setValue(row[3] or 0)
 
         self.parent.dlg.groupLimitProjection_db.setEnabled(True)
 
@@ -310,17 +378,14 @@ class SectionsDbTool():
         if not container_layout:
             return selected_materials
             
-        # Iterate through the QVBoxLayout items
         for i in range(container_layout.count()):
             row_item = container_layout.itemAt(i)
             row_layout = row_item.layout()
             
-            # If it's a layout (your QHBoxLayout), extract the widgets
             if row_layout:
                 checkbox = row_layout.itemAt(0).widget()
                 label = row_layout.itemAt(1).widget()
                 
-                # Check if they exist and if the checkbox is checked
                 if checkbox and label and checkbox.isChecked():
                     selected_materials.append(label.text())
                     
@@ -333,43 +398,43 @@ class SectionsDbTool():
         if not self.utils.check_mandatory_fields(FIELDS_MANDATORY):
             return False
 
-        self.progress, self.progress_msg = self.utils.initProgressBar("Import sections from database...", 100)
+        is_points = self.parent.dlg.radioPoints_db.isChecked() or self.parent.dlg.radioPointsBlocks_db.isChecked()
+        if is_points and not self.utils.check_mandatory_fields(["symbology_db"]):
+            return False
 
-        self.workspace_path = self.get_workspace()
+        self.parent.spinner.start()
+        self._pump_ui()
 
-        if self.parent.dlg.radioPoints_db.isChecked() or self.parent.dlg.radioPointsBlocks_db.isChecked():
+        try:
+            self.workspace_path = self.get_workspace()
 
-            # points
-            if not self.utils.check_mandatory_fields(["symbology_db"]):
-                return False
+            if is_points:
+                # points
+                layer_type = 'UA'
+                where_query = f" cod_tnivel = '{layer_type}'"
 
-            layer_type = 'UA'
-            where_query = f" cod_tnivel = '{layer_type}'"
+                selected_mats = self.get_selected_materials()
+                if selected_mats:
+                    formatted_mats = ", ".join([f"'{m}'" for m in selected_mats])
+                    where_query += f" AND nom_cmateria NOT IN ({formatted_mats})"
 
-            selected_mats = self.get_selected_materials()
-            if selected_mats:
-                formatted_mats = ", ".join([f"'{m}'" for m in selected_mats])
-                where_query += f" AND nom_cmateria NOT IN ({formatted_mats})"
+                if self.parent.dlg.exclude_red_points_db.isChecked():
+                    where_query += " AND bol_nivelok = true"
 
-            if self.parent.dlg.exclude_red_points_db.isChecked():
-                where_query += " AND bol_nivelok = true"
+                if self.parent.dlg.exclude_duplicated_points_db.isChecked():
+                    where_query += " AND bol_duplicado = false"
 
-            if self.parent.dlg.exclude_duplicated_points_db.isChecked():
-                where_query += " AND bol_duplicado = false"
+                self.import_dblayer(layer_type, where_query)
 
-            self.import_dblayer(layer_type, where_query)
+            if self.parent.dlg.radioBlocks_db.isChecked() or self.parent.dlg.radioPointsBlocks_db.isChecked():
+                # blocks
+                layer_type = 'FO'
+                where_query = f" cod_tnivel = '{layer_type}'"
+                where_query += " AND nom_nivel LIKE '%bl' AND dib_pieza is not NULL "
 
-        if self.parent.dlg.radioBlocks_db.isChecked() or self.parent.dlg.radioPointsBlocks_db.isChecked():
-
-            # blocks
-            layer_type = 'FO'
-            where_query = f" cod_tnivel = '{layer_type}'"
-            where_query += f" AND nom_nivel LIKE '%bl' AND dib_pieza is not NULL "
-
-            self.import_dblayer(layer_type, where_query)
-
-        self.progress.setValue(100)
-        self.parent.dlg.messageBar.popWidget(self.progress_msg)
+                self.import_dblayer(layer_type, where_query)
+        finally:
+            self.parent.spinner.stop()
 
 
     def import_dblayer(self, layer_type, where_query):
@@ -382,6 +447,8 @@ class SectionsDbTool():
             where_query = self.limit_projection_anchor(where_query)
         else:
             where_query = self.limit_projection(where_query)
+
+        self._pump_ui()
 
         # Make base layer and section layers
         if not self.create_baselayer(where_query, layer_type):
@@ -434,6 +501,7 @@ class SectionsDbTool():
         """
         Rotates a layer of points clockwise by `angle` (in degrees) around (origin_x, origin_y).
         """
+        self._pump_ui()
         angle = self.get_angle()
         origin_x = self.parent.dlg.anchorpoint_x2_db.value()
         origin_y = self.parent.dlg.anchorpoint_y2_db.value()
@@ -448,7 +516,8 @@ class SectionsDbTool():
             'OUTPUT': 'TEMPORARY_OUTPUT'
         }
 
-        result = processing.run("native:rotatefeatures", params)
+        result = processing.run("native:rotatefeatures", params, feedback=self._make_feedback())
+        self._pump_ui()
         return result['OUTPUT']
 
 
@@ -456,6 +525,7 @@ class SectionsDbTool():
         """
         Converts a pointz layer into a point layer using x or y coord together with the z coord.
         """
+        self._pump_ui()
         if section_type == 'EW':
             expr = "make_point(x($geometry), z($geometry))"
         elif section_type == 'NS':
@@ -472,8 +542,10 @@ class SectionsDbTool():
                 "WITH_M": False,
                 "EXPRESSION": expr,
                 "OUTPUT": "memory:",
-            }
+            }, 
+            feedback=self._make_feedback()
         )
+        self._pump_ui()
 
         layer2d = result["OUTPUT"]
         layer2d.setName(f"{layer3d.name()}")
@@ -516,7 +588,7 @@ class SectionsDbTool():
         db_name = db_config["db"]
         base_layer_name = f"{TABLE_NAME}_{layer_type}"
 
-        self.progress.setValue(self.progress.value() + 1)
+        self._pump_ui()
         
         # 2. Build a robust OGR connection string for MySQL
         ogr_uri = (
@@ -540,18 +612,18 @@ class SectionsDbTool():
                 self.parent.dlg.messageBar.pushMessage(f"Failed to connect to base table or view '{TABLE_NAME}' on {ogr_uri}.", level=Qgis.Critical, duration=5)
                 return False
 
+        self._pump_ui()
         success = base_layer.setSubsetString(where_query)
         
         if not success:
             self.parent.dlg.messageBar.pushMessage(f"Could not apply provider filter to {TABLE_NAME}.", level=Qgis.Warning, duration=5)
 
-        if len(list(base_layer.getFeatures())) == 0:
+        if not base_layer.hasFeatures():
             self.parent.dlg.messageBar.pushMessage(f"No features in base layer loaded from {TABLE_NAME}. Maybe problems with your MySQL database?", level=Qgis.Warning, duration=5)
             return False
 
         QgsProject.instance().addMapLayer(base_layer, False)
-
-        self.progress.setValue(self.progress.value() + 1)
+        self._pump_ui()
 
         return True
 
@@ -559,6 +631,7 @@ class SectionsDbTool():
     def create_planta(self, where_query, layer_type):
         """ create planta with all points and x/y projection """
 
+        self._pump_ui()
         coords = f"{COORDX}, {COORDY}, {COORDZ}"
 
         points_layer_query = f"""
@@ -579,10 +652,12 @@ class SectionsDbTool():
         points_layer.setCrs(QgsCoordinateReferenceSystem("EPSG:25831"))
 
         if not points_layer.isValid():
-            self.parent.dlg.messageBar.pushMessage(f"Failed to create virtual layer for Planta.", level=Qgis.Critical, duration=5)
+            self.parent.dlg.messageBar.pushMessage("Failed to create virtual layer for Planta.", level=Qgis.Critical, duration=5)
             return False
 
+        self._pump_ui()
         self.utils.save_layer_gpkg(points_layer, self.workspace_path)
+        self._pump_ui()
 
         if layer_type == 'UA':
             self.apply_symbology(points_layer, self.workspace_path)
@@ -597,10 +672,9 @@ class SectionsDbTool():
                 self.parent.iface.setActiveLayer(blocks_layer)
 
         self.parent.iface.zoomToActiveLayer()
+        self._pump_ui()
 
-        self.progress.setValue(self.progress.value() + 1)
-
-        self.parent.dlg.messageBar.pushMessage(f"Planta created successfully.", level=Qgis.Success, duration=5)
+        self.parent.dlg.messageBar.pushMessage("Planta created successfully.", level=Qgis.Success, duration=5)
 
         return True
 
@@ -646,6 +720,8 @@ class SectionsDbTool():
     def create_dblayer(self, section_type, where_query, layer_type, geom_type="2d"):
         """ create virtual layer using the hidden base layer and add to project """
 
+        self._pump_ui()
+
         if geom_type == '3d':
             coords = f"{COORDX}, {COORDY}, {COORDZ}"
 
@@ -689,13 +765,12 @@ class SectionsDbTool():
         vlayer = QgsVectorLayer(vlayer_uri, f"{TABLE_NAME}_{section_type}_{layer_type_name}", "virtual")
         vlayer.setCrs(QgsCoordinateReferenceSystem("EPSG:25831"))
 
-        # Validate and Add to Project
+        # Validate
         if not vlayer.isValid():
             self.parent.dlg.messageBar.pushMessage(f"Failed to create virtual layer for {TABLE_NAME}.", level=Qgis.Critical, duration=5)
             return False
 
-        self.progress.setValue(self.progress.value() + 1)
-
+        self._pump_ui()
         return vlayer
 
 
@@ -724,13 +799,10 @@ class SectionsDbTool():
         crs_authid = layer.crs().authid()
 
         # 2. Loop by ranges divided by thickness
-        # Floor the min_val to the nearest thickness to get clean boundaries
         current_val = math.floor(min_val / step) * step
 
         while current_val <= max_val:
-            self.progress.setValue(self.progress.value() + 1)
-
-            #print(f"current slot: {current_val}, max: {max_val}")
+            self._pump_ui()
             next_val = current_val + step
 
             # Use an expression to filter features within the current slot
@@ -739,6 +811,7 @@ class SectionsDbTool():
             
             # Extract the features that match the slot
             features = list(layer.getFeatures(request))
+            self._pump_ui()
 
             # 3. Save the vector layers in memory (only if the slot has features)
             if features:
@@ -760,21 +833,16 @@ class SectionsDbTool():
 
                 slice_save_path = os.path.join(self.workspace_path, folder_name)
                 self.utils.save_layer_gpkg(points_layer, slice_save_path)
+                self._pump_ui()
 
                 # 3. Save points and/or blocks layers to file
                 if layer_type == 'UA':
-                    # print("create points", points_layer.name())
                     QgsProject.instance().addMapLayer(points_layer, False)
                     sec_group.addLayer(points_layer)
                     self.apply_symbology(points_layer, slice_save_path, sec_group)
 
                 elif layer_type == 'FO':
                     self.create_blocks(points_layer, slice_save_path, sec_group)
-                    # blocks2d_layer = QgsVectorLayer(points_layer_uri, f"Sec {layer_type}", "virtual")
-                    # blocks2d_layer.setCrs(QgsCoordinateReferenceSystem("EPSG:25831"))
-                    # blocks_layer = self.get_blocks(points_layer, slice_save_path)
-                    # if blocks_layer:
-                    #     self.utils_3d.create_polygon_3d(blocks_layer, points_layer, slice_save_path, sec_group)
 
             current_val = next_val
             
@@ -810,6 +878,7 @@ class SectionsDbTool():
         """ duplicate existing layer in layer group """
 
         print("make overlay for layer", layer.name())
+        self._pump_ui()
 
         layer_clone = QgsVectorLayer(layer.source(), layer.name() + "_overlay")
         layer_clone.setName(layer.name() + "_overlay")
@@ -817,7 +886,7 @@ class SectionsDbTool():
 
         layer_final = self.remove_filtered_features(layer_clone.name(), True, self.parent.dlg.filter_expr_db.text(), path)
 
-        if len(list(layer_final.getFeatures())) > 0:
+        if layer_final.hasFeatures():
             QgsProject.instance().addMapLayer(layer_final, False)
             group.addLayer(layer_final)
 
@@ -827,42 +896,29 @@ class SectionsDbTool():
             symbology_name = symbology.split(".qml")[0]
             layer_final.saveStyleToDatabase(symbology_name, "", True, "")
 
-            # TODO remove layer_clone.gpkg
-
 
     def remove_filtered_features(self, layer_name, overlay, filter_text, path):
         """ remove all features from vector layer which are filtered out """
 
         layer = QgsVectorLayer(path + f"/{layer_name}.gpkg|layername={layer_name}", layer_name)
 
-        #print("remove filtered features for layer", layer.name(), len(list(layer.getFeatures())))
-
-        # get expression
         symbology = self.parent.dlg.symbology_db.currentText()
         if overlay:
             filter_text = self.parent.dlg.filter_expr_db.text()
             symbology = self.parent.dlg.symbology_overlay_db.currentText()
 
-        #print("active filter", filter_text)
-
-        # check for expression to delete filtered out features
         if filter_text == "" or symbology == COMBO_SELECT:
             print("no filter to apply, so nothing to delete")
             return layer
 
-        # Use the inverse expression to get filtered-out features
         inverse_expression = f'NOT ({filter_text})'
-        #print("inverse filter", inverse_expression)
         request = QgsFeatureRequest(QgsExpression(inverse_expression))
         ids_to_delete = [f.id() for f in layer.getFeatures(request)]
 
-        # Delete the features
         if ids_to_delete:
             layer.startEditing()
             layer.deleteFeatures(ids_to_delete)
-            #print(f"Deleted {len(ids_to_delete)} features.")
 
-        # Commit the changes
         if not layer.commitChanges():
             print("Failed to commit changes:", layer.name(), layer.commitErrors())
 
@@ -894,9 +950,8 @@ class SectionsDbTool():
     def get_blocks(self, layer, path, group=QgsProject.instance().layerTreeRoot()):
         """ get blocks from point layer """
 
-        self.progress.setValue(self.progress.value() + 1)
+        self._pump_ui()
 
-        # apply geoprocess convex hull
         params = {
             'INPUT': layer.source(),
             'FIELD': 'dib_pieza',
@@ -904,14 +959,13 @@ class SectionsDbTool():
             'OUTPUT': 'TEMPORARY_OUTPUT'
         }
 
-        result = processing.run("qgis:minimumboundinggeometry", params)
+        result = processing.run("qgis:minimumboundinggeometry", params, feedback=self._make_feedback())
+        self._pump_ui()
 
-        if len(list(result['OUTPUT'].getFeatures())) == 0:
+        if not result['OUTPUT'].hasFeatures():
             return
 
         result['OUTPUT'].setName(f"{layer.name()}_bl")
-
-        self.progress.setValue(self.progress.value() + 1)
 
         return result['OUTPUT']
 
@@ -919,7 +973,7 @@ class SectionsDbTool():
     def create_blocks(self, layer, path, group=QgsProject.instance().layerTreeRoot()):
         """ create blocks from point layer """
 
-        self.progress.setValue(self.progress.value() + 1)
+        self._pump_ui()
 
         # paint polygons as points
         if self.parent.dlg.option_points_db.isChecked():
@@ -935,9 +989,10 @@ class SectionsDbTool():
             'OUTPUT': 'TEMPORARY_OUTPUT'
         }
 
-        result = processing.run("qgis:minimumboundinggeometry", params)
+        result = processing.run("qgis:minimumboundinggeometry", params, feedback=self._make_feedback())
+        self._pump_ui()
 
-        if len(list(result['OUTPUT'].getFeatures())) == 0:
+        if not result['OUTPUT'].hasFeatures():
             return
 
         QgsProject.instance().addMapLayer(result['OUTPUT'], False)
@@ -950,8 +1005,7 @@ class SectionsDbTool():
         result['OUTPUT'].triggerRepaint()
 
         self.utils.save_layer_gpkg(result['OUTPUT'], path)
-
-        self.progress.setValue(self.progress.value() + 1)
+        self._pump_ui()
 
         return result['OUTPUT']
 
@@ -975,9 +1029,6 @@ class SectionsDbTool():
             return False
 
         angle = 180 - self.parent.dlg.anchorpoint_angle_db.value()
-        str_angle = str(int(angle)) + "_" + str(int((angle - int(angle)) * 10))
-        #print("Angle (respect horizontal, clockwise): " + str(angle))
-
         return angle
 
 
@@ -987,7 +1038,6 @@ class SectionsDbTool():
         V = [P2[0]-P1[0], P2[1]-P1[1]]
         if V[0] < 0 and V[1] < 0 or V[0] > 0 and V[1] < 0:
             V = [V[0]*(-1), V[1]*(-1)]
-        #print("Direction vector: " + str(V))
         
         return 180 - math.degrees(math.acos(V[0]/(math.sqrt(V[0]**2 + V[1]**2))))
 
@@ -1017,20 +1067,17 @@ class SectionsDbTool():
             self.parent.dlg.messageBar.pushMessage("You must specify anchor points.", level=Qgis.Critical, duration=3)
             return
 
-        # Retrieve angle and reference origin point (P1)
         x1 = self.parent.dlg.anchorpoint_x1_db.value()
         y1 = self.parent.dlg.anchorpoint_y1_db.value()
         x2 = self.parent.dlg.anchorpoint_x2_db.value()
         y2 = self.parent.dlg.anchorpoint_y2_db.value()
 
-        # Precompute trigonometry for the normal vector projection
         step = self.parent.dlg.sections_thickness_db.value()
         angle_deg = self.get_angle()
         angle_rad = math.radians(angle_deg)
         cos_a = math.cos(angle_rad)
         sin_a = math.sin(angle_rad)
 
-        # Setup grouping and output destinations 
         if layer_type == 'UA':
             layer_type_name = "Pnt"
         elif layer_type == 'FO':
@@ -1042,14 +1089,14 @@ class SectionsDbTool():
         wkb_type = QgsWkbTypes.displayString(layer.wkbType()).replace(" ", "")
         crs_authid = layer.crs().authid()
 
-        self.progress.setValue(self.progress.value() + 1)
+        self._pump_ui()
 
-        # Dynamic string expression mathematically equivalent to our perp_dist calculation
         expr = (f"(-(\"{COORDX}\" - {x1}) * {sin_a} + (\"{COORDY}\" - {y1}) * {cos_a}) >= 0 "
                 f"AND (-(\"{COORDX}\" - {x1}) * {sin_a} + (\"{COORDY}\" - {y1}) * {cos_a}) < {step}")
         
         request = QgsFeatureRequest().setFilterExpression(expr)
         features = list(layer.getFeatures(request))
+        self._pump_ui()
 
         if features:
             name = "Azdo_oblicua"
@@ -1071,9 +1118,9 @@ class SectionsDbTool():
 
             slice_save_path = os.path.join(self.workspace_path, folder_name)
             self.utils.save_layer_gpkg(mem_layer, slice_save_path)
+            self._pump_ui()
 
             if layer_type == 'UA':
-                # print("create points oblique", layer.name(), mem_layer.name())
                 QgsProject.instance().addMapLayer(mem_layer, True)
                 if geom_type == "2d":
                     self.apply_symbology(mem_layer, slice_save_path)

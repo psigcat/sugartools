@@ -31,7 +31,6 @@ import os
 
 from .utils import utils
 from .utils_dblayer import DbLayerTool
-from .ui.sugar_tools_dialog import SugarToolsDialog
 from .tool1_sections import SectionsTool
 from .tool1_sections_db import SectionsDbTool
 from .tool2_structures import StructuresTool
@@ -39,6 +38,9 @@ from .tool3_refitting import RefittingTool
 from .tool4_blocks import BlocksTool
 from .tool5_relblocks import RelblocksTool
 from .tool6_extractblocks import ExtractblocksTool
+from .ui.sugar_tools_dialog import SugarToolsDialog
+from .ui.waiting_spinner import WaitingSpinner
+from .task_runner import BackgroundRunner
 
 
 class SugarTools:
@@ -255,6 +257,9 @@ class SugarTools:
         # blocks
         self.blocks_tool = BlocksTool(self)
         self.blocks_tool.setup()
+
+        self.spinner = WaitingSpinner(self.dlg.tabWidgetMain)
+        self.runner = BackgroundRunner(spinner=self.spinner, iface=self.iface)
 
 
     def initialLoad(self):
