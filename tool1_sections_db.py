@@ -1164,8 +1164,8 @@ class SectionsDbTool():
                 else:
                     self.set_symbology_simple(mem_layer)
             elif layer_type == 'FO':
-                # self.create_blocks(mem_layer, slice_save_path)
-                blocks_layer = self.get_blocks(mem_layer, slice_save_path)
-                if blocks_layer:
-                    self.utils_3d.create_polygon_3d(blocks_layer, mem_layer, slice_save_path)
-                    # self.parent.iface.setActiveLayer(blocks_layer)
+                self.create_blocks(mem_layer, slice_save_path)
+                # blocks_layer = self.get_blocks(mem_layer, slice_save_path)
+                # if blocks_layer:
+                #     self.utils_3d.create_polygon_3d(blocks_layer, mem_layer, slice_save_path)
+                #     # self.parent.iface.setActiveLayer(blocks_layer)
