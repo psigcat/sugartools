@@ -1,6 +1,6 @@
-from qgis.core import Qgis, QgsProject, QgsSettings, QgsExpression, QgsVectorLayer, QgsPoint, QgsPointXY, QgsFeature, QgsGeometry, QgsFields, QgsField, QgsMapLayerProxyModel, QgsWkbTypes, QgsLayerTreeLayer, QgsGeometryValidator, QgsProviderRegistry
+from qgis.core import Qgis, QgsApplication, QgsTask, QgsProcessingFeedback, QgsProject, QgsSettings, QgsExpression, QgsVectorLayer, QgsPoint, QgsPointXY, QgsFeature, QgsGeometry, QgsFields, QgsField, QgsMapLayerProxyModel, QgsWkbTypes, QgsLayerTreeLayer, QgsGeometryValidator, QgsProviderRegistry
 from qgis.gui import QgsExpressionBuilderDialog
-from qgis.PyQt.QtCore import QMetaType
+from qgis.PyQt.QtCore import QCoreApplication, QEventLoop, QMetaType
 
 import os
 import processing
@@ -20,6 +20,9 @@ except ImportError:
 from .utils_database import utils_database
 from .utils import utils
 
+_EXCLUDE_USER_INPUT = getattr(
+    QEventLoop, "ProcessEventsFlag", QEventLoop
+).ExcludeUserInputEvents
 
 FIELDS_MANDATORY_BLOCKS = ["blocks_db", "blocks_workspace"]
 FIELDS_MANDATORY_PROCESS = ["blocks_workspace", "blocks_dib_pieza", "blocks_polygon_layer", "blocks_lines_layer", "blocks_3d_layer"]
@@ -35,8 +38,55 @@ class BlocksTool():
         self.parent = parent
         self.databases = {}
         self.points_layer = None
+        self._active_db_cfg = None
 
         self.utils = utils(self.parent)
+
+
+    def _pump_ui(self):
+        """Keep WaitingSpinner animating smoothly during main-thread loops."""
+        if getattr(self.parent, "spinner", None) is not None:
+            self.parent.spinner.pump()
+
+
+    def _make_feedback(self) -> QgsProcessingFeedback:
+        """Keep WaitingSpinner animating inside C++ processing.run() calls."""
+        fb = QgsProcessingFeedback()
+        if getattr(self.parent, "spinner", None) is not None:
+            fb.progressChanged.connect(lambda _p: self.parent.spinner.pump())
+        return fb
+
+
+    def _query_rows_with_spinner(self, sql: str):
+        """Run blocking SQL query in a worker QgsTask while pumping WaitingSpinner."""
+        if not self._active_db_cfg:
+            return self.blocks_db_obj.get_rows(sql)
+
+        plugin_dir = self.parent.plugin_dir
+        db_cfg = self._active_db_cfg
+        state = {"done": False, "rows": None, "error": None}
+
+        def _worker(task: QgsTask):
+            worker_db = utils_database(plugin_dir, db_cfg)
+            worker_db.open_database()
+            return worker_db.get_rows(sql)
+
+        def _on_done(exception, result=None):
+            state["error"] = exception
+            state["rows"] = result
+            state["done"] = True
+
+        task = QgsTask.fromFunction("Querying blocks database", _worker, on_finished=_on_done)
+        QgsApplication.taskManager().addTask(task)
+
+        while not state["done"]:
+            self._pump_ui()
+            QCoreApplication.processEvents(_EXCLUDE_USER_INPUT, 16)
+
+        if state["error"] is not None:
+            raise state["error"]
+
+        return state["rows"]
 
 
     def setup(self):
@@ -81,6 +131,7 @@ class BlocksTool():
 
         # connect to database
         db = self.databases[self.parent.dlg.blocks_db.currentData()["value"]]
+        self._active_db_cfg = db
         self.blocks_db_obj = utils_database(self.parent.plugin_dir, db)
         self.blocks_db = self.blocks_db_obj.open_database()
 
@@ -105,45 +156,53 @@ class BlocksTool():
     def load_blocks(self):
         """ read blocks from db and paint points """
 
-        if not self.connect_db() or self.connect_db() == None:
-            self.parent.dlg.messageBar.pushMessage(f"No valid database connection!", level=Qgis.Warning, duration=3)
-            return
+        if getattr(self.parent, "spinner", None) is not None:
+            self.parent.spinner.start()
+        self._pump_ui()
 
-        if not os.path.exists(self.parent.dlg.blocks_workspace.filePath()):
-            self.parent.dlg.messageBar.pushMessage(f"No valid workspace path '{self.parent.dlg.blocks_workspace.filePath()}'", level=Qgis.Warning, duration=3)
-            return
+        try:
+            if not self.connect_db():
+                self.parent.dlg.messageBar.pushMessage(f"No valid database connection!", level=Qgis.Warning, duration=3)
+                return
 
-        if self.parent.dlg.blocks_filter_expr.text() == "":
-            self.parent.dlg.messageBar.pushMessage(f"Expression empty, it's mandatory to use an expression like \"dib_pieza\" = '102'", level=Qgis.Warning, duration=3)
-            return
+            if not os.path.exists(self.parent.dlg.blocks_workspace.filePath()):
+                self.parent.dlg.messageBar.pushMessage(f"No valid workspace path '{self.parent.dlg.blocks_workspace.filePath()}'", level=Qgis.Warning, duration=3)
+                return
 
-        exp = QgsExpression(self.parent.dlg.blocks_filter_expr.text())
+            if self.parent.dlg.blocks_filter_expr.text() == "":
+                self.parent.dlg.messageBar.pushMessage(f"Expression empty, it's mandatory to use an expression like \"dib_pieza\" = '102'", level=Qgis.Warning, duration=3)
+                return
 
-        if exp.hasParserError():
-           raise Exception(exp.parserErrorString())
+            exp = QgsExpression(self.parent.dlg.blocks_filter_expr.text())
 
-        if not exp.isValid():
-            self.parent.dlg.messageBar.pushMessage(f"Expression not valid: '{exp.dump()}'", level=Qgis.Warning, duration=3)
-            return
+            if exp.hasParserError():
+                raise Exception(exp.parserErrorString())
 
-        # check if expression is valid
-        sql = f"SELECT * FROM view_arcmap_edit WHERE {exp.dump()}"
-        rows = self.blocks_db_obj.get_rows(sql)
-        if not rows or rows == None or len(rows) == 0:
-            self.parent.dlg.messageBar.pushMessage(f"No registers for expression '{sql}'", level=Qgis.Warning)
-            return
+            if not exp.isValid():
+                self.parent.dlg.messageBar.pushMessage(f"Expression not valid: '{exp.dump()}'", level=Qgis.Warning, duration=3)
+                return
 
-        dib_pieza = self.parent.dlg.blocks_filter_expr.text()
-        # dib_pieza = dib_pieza.replace(r""""dib_pieza" = """, "")
-        # dib_pieza = dib_pieza.replace("'", "").replace('"', "").strip()
-        dib_pieza = utils.get_first_number(dib_pieza)
-        self.parent.dlg.blocks_dib_pieza.setText(dib_pieza)
+            # check if expression is valid
+            sql = f"SELECT * FROM view_arcmap_edit WHERE {exp.dump()}"
+            rows = self._query_rows_with_spinner(sql)
+            if not rows or rows == None or len(rows) == 0:
+                self.parent.dlg.messageBar.pushMessage(f"No registers for expression '{sql}'", level=Qgis.Warning)
+                return
 
-        self.draw_blocks(dib_pieza, rows)
-        self.parent.dlg.blocks_draw_box.setEnabled(True)
-        self.preselect_layers()
+            dib_pieza = self.parent.dlg.blocks_filter_expr.text()
+            # dib_pieza = dib_pieza.replace(r""""dib_pieza" = """, "")
+            # dib_pieza = dib_pieza.replace("'", "").replace('"', "").strip()
+            dib_pieza = utils.get_first_number(dib_pieza)
+            self.parent.dlg.blocks_dib_pieza.setText(dib_pieza)
 
-        self.parent.dlg.messageBar.pushMessage(f"Blocks selected", level=Qgis.Success)
+            self.draw_blocks(dib_pieza, rows)
+            self.parent.dlg.blocks_draw_box.setEnabled(True)
+            self.preselect_layers()
+
+            self.parent.dlg.messageBar.pushMessage(f"Blocks selected", level=Qgis.Success)
+        finally:
+            if getattr(self.parent, "spinner", None) is not None:
+                self.parent.spinner.stop()
 
 
     def open_expr_builder(self):
@@ -157,6 +216,7 @@ class BlocksTool():
     def draw_blocks(self, dib_pieza, rows):
         """ draw blocks from given database rows """
 
+        self._pump_ui()
         layer_name = dib_pieza
         
         blocks_layer_uri = "PointZ?crs=epsg:25831&field=cod_pieza:integer&field=num_pieza:integer&field=nom_nivel:string(10)&field=cod_tnivel:string(2)&field=dib_pieza:string(10)"
@@ -165,7 +225,9 @@ class BlocksTool():
 
         blocks_layer.startEditing()
 
-        for row in rows:
+        for idx, row in enumerate(rows):
+            if idx % 200 == 0:
+                self._pump_ui()
             fields = QgsFields()
             fields.append(QgsField("cod_pieza", QMetaType.Int))
             fields.append(QgsField("num_pieza", QMetaType.Int))
@@ -181,6 +243,7 @@ class BlocksTool():
             blocks_layer.addFeature(feature)
 
         blocks_layer.commitChanges()
+        self._pump_ui()
         self.parent.iface.setActiveLayer(blocks_layer)
         self.parent.iface.zoomToActiveLayer()
 
@@ -188,6 +251,7 @@ class BlocksTool():
         blocks_layer.loadNamedStyle(symbology_path)
 
         self.utils.save_layer_gpkg(blocks_layer, os.path.join(self.parent.dlg.blocks_workspace.filePath(), "helper"))
+        self._pump_ui()
 
         self.points_layer = blocks_layer
 
@@ -221,33 +285,46 @@ class BlocksTool():
             self.parent.dlg.messageBar.pushMessage(f"The active layer is not a PointZ or MultiPointZ layer.", level=Qgis.Critical, duration=3)
             return
 
-        convex_hull = self.get_convex_hull()
-        self.draw_polygon(convex_hull)
-        self.draw_line(convex_hull)
-        
-        if not self.draw_polygon3d():
-            self.parent.dlg.messageBar.pushMessage(f"Polygons and lines written to selected layers, but not polygons3d", level=Qgis.Success)
-            return
+        if getattr(self.parent, "spinner", None) is not None:
+            self.parent.spinner.start()
+        self._pump_ui()
 
-        self.parent.dlg.messageBar.pushMessage(f"Polygons, lines and polygons3d written to selected layers", level=Qgis.Success)
+        try:
+            convex_hull = self.get_convex_hull()
+            self.draw_polygon(convex_hull)
+            self.draw_line(convex_hull)
+            
+            if not self.draw_polygon3d():
+                self.parent.dlg.messageBar.pushMessage(f"Polygons and lines written to selected layers, but not polygons3d", level=Qgis.Success)
+                return
 
-        # reset for next round of loading points and drawing forms
-        self.parent.dlg.blocks_draw_box.setEnabled(False)
+            self.parent.dlg.messageBar.pushMessage(f"Polygons, lines and polygons3d written to selected layers", level=Qgis.Success)
 
-        # remove previously imported points layer if exists
-        QgsProject.instance().removeMapLayer(self.points_layer)
+            # reset for next round of loading points and drawing forms
+            self.parent.dlg.blocks_draw_box.setEnabled(False)
+
+            # remove previously imported points layer if exists
+            QgsProject.instance().removeMapLayer(self.points_layer)
+        finally:
+            if getattr(self.parent, "spinner", None) is not None:
+                self.parent.spinner.stop()
+
+            # close dialog
+            self.parent.dlg.close()
 
 
     def get_convex_hull(self):
         """ get convex hull from points layer """
 
+        self._pump_ui()
         params = {
             'INPUT': self.points_layer,
             #'FIELD': 'dib_pieza',
             'TYPE': 3,
             'OUTPUT': 'TEMPORARY_OUTPUT'
         }
-        result = processing.run("qgis:minimumboundinggeometry", params)
+        result = processing.run("qgis:minimumboundinggeometry", params, feedback=self._make_feedback())
+        self._pump_ui()
 
         layer = result['OUTPUT']
 
@@ -274,6 +351,7 @@ class BlocksTool():
         self.utils.recalculate_shape_feature(layer, feature, field_index_permiter, field_index_area)
 
         layer.commitChanges()
+        self._pump_ui()
 
         return layer
 
@@ -281,6 +359,7 @@ class BlocksTool():
     def draw_polygon(self, convex_hull):
         """ draw polygon from convex hull """
 
+        self._pump_ui()
         polygon_layer = self.parent.dlg.blocks_polygon_layer.currentLayer()
         if polygon_layer is None:
             return
@@ -305,7 +384,7 @@ class BlocksTool():
                 'MAX_ANGLE': 180,
                 'OUTPUT': 'TEMPORARY_OUTPUT'
             }
-            result = processing.run("native:smoothgeometry", params)
+            result = processing.run("native:smoothgeometry", params, feedback=self._make_feedback())
             write_layer = result['OUTPUT']
 
         # write output to selected layer
@@ -317,12 +396,14 @@ class BlocksTool():
             'TARGET_FIELD': '',
             'ACTION_ON_DUPLICATE': 0
         }
-        processing.run("etl_load:appendfeaturestolayer", params)
+        processing.run("etl_load:appendfeaturestolayer", params, feedback=self._make_feedback())
+        self._pump_ui()
 
 
     def draw_line(self, convex_hull):
         """ draw line strictly in 2D (MultiLineString) """
 
+        self._pump_ui()
         line_layer = self.parent.dlg.blocks_lines_layer.currentLayer()
         if line_layer is None:
             return
@@ -378,7 +459,8 @@ class BlocksTool():
             'TARGET_FIELD': '',
             'ACTION_ON_DUPLICATE': 0
         }
-        processing.run("etl_load:appendfeaturestolayer", params)
+        processing.run("etl_load:appendfeaturestolayer", params, feedback=self._make_feedback())
+        self._pump_ui()
 
 
     def get_points_random_2d(self, convex_hull, top_points):
@@ -502,7 +584,7 @@ class BlocksTool():
             'TARGET_FIELD': '',
             'ACTION_ON_DUPLICATE': 0
         }
-        processing.run("etl_load:appendfeaturestolayer", params)
+        processing.run("etl_load:appendfeaturestolayer", params, feedback=self._make_feedback())
 
         #QgsProject.instance().removeMapLayer(line_layer)
 
@@ -510,6 +592,7 @@ class BlocksTool():
     def get_points_top_3d(self):
         """ get 3 points with highest Z values """
 
+        self._pump_ui()
         # Extract features and sort by Z value
         features = [f for f in self.points_layer.getFeatures()]
 
@@ -593,6 +676,7 @@ class BlocksTool():
     def draw_polygon3d(self):
         """ draw 3d convex hull and append directly to the target layer provider """
 
+        self._pump_ui()
         threed_layer = self.parent.dlg.blocks_3d_layer.currentLayer()
         if threed_layer is None:
             return
@@ -609,12 +693,15 @@ class BlocksTool():
 
         points_array = np.array(points)
         hull = ConvexHull(points_array)
+        self._pump_ui()
 
         # GeometryCollection Z WKT construction
         polygon_components = [] # List to hold the WKT for each component: '((ring))'
 
         # Iterate through hull simplices (triangular faces)
-        for simplex in hull.simplices:
+        for idx, simplex in enumerate(hull.simplices):
+            if idx % 250 == 0:
+                self._pump_ui()
             ring_points_wkt = []
             for i in simplex:
                 x, y, z = points_array[i]
@@ -633,6 +720,7 @@ class BlocksTool():
 
         # Parse the final WKT string
         merged_geom = QgsGeometry.fromWkt(merged_wkt)
+        self._pump_ui()
 
         if not merged_geom or merged_geom.isEmpty():
             self.parent.dlg.messageBar.pushMessage(f"CRITICAL ERROR: Failed to parse GEOMETRYCOLLECTION Z WKT.", level=Qgis.Critical, duration=3)
@@ -658,6 +746,7 @@ class BlocksTool():
             new_feature[id_bloque_field_idx] = dib_pieza
         if id_volume_field_idx != -1:
             new_feature[id_volume_field_idx] = self.utils.calculate_multipolygon_z_volume(merged_geom)
+            self._pump_ui()
 
         threed_layer.startEditing()
         success = provider.addFeatures([new_feature])
@@ -666,6 +755,7 @@ class BlocksTool():
             threed_layer.commitChanges()
             self.parent.dlg.messageBar.pushMessage(f"SUCCESS: Feature successfully appended to GeoPackage layer '{threed_layer.name()}' via data provider.", level=Qgis.Success, duration=3)
             threed_layer.triggerRepaint()
+            self._pump_ui()
             return True
         else:
             threed_layer.rollBack()
@@ -688,11 +778,14 @@ class BlocksTool():
     def get_points_3d(self):
         """ get all points from PointZ vector layer """
 
+        self._pump_ui()
         points = []
         # Define the acceptable WKB types for points
         point_types = [QgsWkbTypes.Type.Point, QgsWkbTypes.Type.PointZ, QgsWkbTypes.Type.MultiPoint, QgsWkbTypes.Type.MultiPointZ]
 
-        for feature in self.points_layer.getFeatures():
+        for idx, feature in enumerate(self.points_layer.getFeatures()):
+            if idx % 500 == 0:
+                self._pump_ui()
             geom = feature.geometry()
             wkb_type = geom.wkbType()
             
@@ -722,7 +815,9 @@ class BlocksTool():
         """ get all points from PointZ vector layer """
 
         points_2d = []
-        for feature in self.points_layer.getFeatures():
+        for idx, feature in enumerate(self.points_layer.getFeatures()):
+            if idx % 500 == 0:
+                self._pump_ui()
             geom = feature.geometry()
             points = [geom.asPoint()]
             for pt in points:
