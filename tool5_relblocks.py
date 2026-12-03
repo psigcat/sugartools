@@ -22,6 +22,12 @@ class RelblocksTool():
         self.reset_ui()
 
 
+    def _pump_ui(self):
+        """Keep WaitingSpinner animating smoothly during main-thread writes."""
+        if getattr(self.parent, "spinner", None) is not None:
+            self.parent.spinner.pump()
+
+
     def reset_ui(self):
         """ reset UI """
 
@@ -109,18 +115,30 @@ class RelblocksTool():
         if not self.utils.check_mandatory_fields(FIELDS_MANDATORY):
             return False
 
-        i = 0
-        for r in range(self.table.rowCount()):
-            id = self.table.item(r, 0).text()
-            ua = self.table.item(r, 1).text()
-            position = self.table.item(r, 2).text()
+        if getattr(self.parent, "spinner", None) is not None:
+            self.parent.spinner.start()
+        self._pump_ui()
 
-            if id != None and ua != None and position != None and id != "" and ua != "" and position != "":
-                self.write_feature(id, ua, position)
-                i += 1
+        try:
+            i = 0
+            for r in range(self.table.rowCount()):
+                self._pump_ui()
+                id = self.table.item(r, 0).text()
+                ua = self.table.item(r, 1).text()
+                position = self.table.item(r, 2).text()
 
-        self.reset_ui()
-        self.parent.dlg.messageBar.pushMessage(f"{i} Relations written to table: '{self.parent.dlg.relblocks_table.currentText()}'", level=Qgis.Success)
+                if id != None and ua != None and position != None and id != "" and ua != "" and position != "":
+                    self.write_feature(id, ua, position)
+                    i += 1
+
+            self.reset_ui()
+            self.parent.dlg.messageBar.pushMessage(f"{i} Relations written to table: '{self.parent.dlg.relblocks_table.currentText()}'", level=Qgis.Success)
+        finally:
+            if getattr(self.parent, "spinner", None) is not None:
+                self.parent.spinner.stop()
+
+            # close dialog
+            self.parent.dlg.close()
 
 
     def write_feature(self, id, ua, position):
@@ -140,3 +158,4 @@ class RelblocksTool():
         ])
         reltable_layer.addFeature(feature)
         reltable_layer.commitChanges()
+        self._pump_ui()
