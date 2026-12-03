@@ -1,5 +1,26 @@
-from qgis.core import Qgis, QgsProject, QgsExpressionContextUtils, QgsLayerTreeLayer, QgsMapThemeCollection, QgsBookmark, QgsReferencedRectangle, QgsLayoutItemMap, QgsPointXY, QgsGeometry, QgsPolygon, QgsVectorLayer, QgsFeature, QgsRectangle, QgsPoint, QgsField, QgsFields, QgsWkbTypes
-from qgis.PyQt.QtCore import QMetaType, QVariant
+from qgis.core import (
+    Qgis,
+    QgsApplication,
+    QgsTask,
+    QgsProject,
+    QgsExpressionContextUtils,
+    QgsLayerTreeLayer,
+    QgsMapThemeCollection,
+    QgsBookmark,
+    QgsReferencedRectangle,
+    QgsLayoutItemMap,
+    QgsPointXY,
+    QgsGeometry,
+    QgsPolygon,
+    QgsVectorLayer,
+    QgsFeature,
+    QgsRectangle,
+    QgsPoint,
+    QgsField,
+    QgsFields,
+    QgsWkbTypes,
+)
+from qgis.PyQt.QtCore import QCoreApplication, QEventLoop, QMetaType, QVariant
 
 import os
 import json
@@ -9,6 +30,9 @@ from scipy.spatial import ConvexHull
 from .utils_database import utils_database
 from .utils import utils
 
+_EXCLUDE_USER_INPUT = getattr(
+    QEventLoop, "ProcessEventsFlag", QEventLoop
+).ExcludeUserInputEvents
 
 FIELDS_MANDATORY_STRUCTURES_2d = ["structures_db", "structures_workspace", "structures_name"]
 FIELDS_MANDATORY_STRUCTURES_3d = ["structures_db", "structures_layer_3d"]
@@ -25,8 +49,50 @@ class StructuresTool():
         self.parent = parent
         self.databases = {}
         self.active_structure = None
+        self._active_db_cfg = None
 
         self.utils = utils(self.parent)
+
+
+    def _pump_ui(self):
+        """Keep WaitingSpinner animating smoothly during main-thread feature/GPKG/3D work."""
+        if getattr(self.parent, "spinner", None) is not None:
+            self.parent.spinner.pump()
+
+
+    def _query_rows_with_spinner(self, sql: str):
+        """
+        Executes a blocking SQL query on a worker QgsTask while pumping WaitingSpinner
+        on the main thread (with user input excluded so UI state stays untouched).
+        """
+        if not self._active_db_cfg:
+            return self.structures_db_obj.get_rows(sql)
+
+        plugin_dir = self.parent.plugin_dir
+        db_cfg = self._active_db_cfg
+        state = {"done": False, "rows": None, "error": None}
+
+        def _worker(task: QgsTask):
+            worker_db = utils_database(plugin_dir, db_cfg)
+            worker_db.open_database()
+            return worker_db.get_rows(sql)
+
+        def _on_done(exception, result=None):
+            state["error"] = exception
+            state["rows"] = result
+            state["done"] = True
+
+        task = QgsTask.fromFunction("Querying structures database", _worker, on_finished=_on_done)
+        QgsApplication.taskManager().addTask(task)
+
+        while not state["done"]:
+            self._pump_ui()
+            QCoreApplication.processEvents(_EXCLUDE_USER_INPUT, 16)
+
+        if state["error"] is not None:
+            raise state["error"]
+
+        return state["rows"]
 
 
     def setup(self):
@@ -60,30 +126,43 @@ class StructuresTool():
         if not self.utils.check_mandatory_fields(fields_mandatory):
             return False
 
-        if not self.parent.dlg.structures_db.currentData()["value"]:
+        if not self.parent.dlg.structures_db.currentData() or not self.parent.dlg.structures_db.currentData()["value"]:
             self.parent.dlg.messageBar.pushMessage("Please select a database connection", level=Qgis.Warning, duration=3)
             return False
 
-        # connect to database
-        db = self.databases[self.parent.dlg.structures_db.currentData()["value"]]
-        self.structures_db_obj = utils_database(self.parent.plugin_dir, db)
-        self.structures_db = self.structures_db_obj.open_database()
+        if getattr(self.parent, "spinner", None) is not None:
+            self.parent.spinner.start()
+        self._pump_ui()
 
-        if is_2d:
-            # save layout vars
-            name = self.parent.dlg.structures_name.text()
-            layout_manager = QgsProject.instance().layoutManager()
-            layout = layout_manager.layoutByName("structures")
-            QgsExpressionContextUtils.setLayoutVariable(layout, "layout_structures_db", db["name"])
-            QgsExpressionContextUtils.setLayoutVariable(layout, "layout_structures_name", name)
+        try:
+            # connect to database
+            db = self.databases[self.parent.dlg.structures_db.currentData()["value"]]
+            self._active_db_cfg = db
+            self.structures_db_obj = utils_database(self.parent.plugin_dir, db)
+            self.structures_db = self.structures_db_obj.open_database()
+            self._pump_ui()
 
-            self.create_structures_2d(name)
-        else:
-            self.create_structures_3d()
+            if is_2d:
+                # save layout vars
+                name = self.parent.dlg.structures_name.text()
+                layout_manager = QgsProject.instance().layoutManager()
+                layout = layout_manager.layoutByName("structures")
+                if layout is not None:
+                    QgsExpressionContextUtils.setLayoutVariable(layout, "layout_structures_db", db["name"])
+                    QgsExpressionContextUtils.setLayoutVariable(layout, "layout_structures_name", name)
+
+                self.create_structures_2d(name)
+            else:
+                self.create_structures_3d()
+        finally:
+            if getattr(self.parent, "spinner", None) is not None:
+                self.parent.spinner.stop()
 
 
     def create_structures_2d(self, name):
         """ create structures and visualize """
+
+        self._pump_ui()
 
         # create group
         group_map = self.utils.create_group(name + "_map")
@@ -110,7 +189,7 @@ class StructuresTool():
                     self.create_structure_empty(name, "map", group_map)
                 else:
                     self.utils.remove_group(group_map)
-                    self.parent.dlg.messageBar.pushMessage(f"No structures found with name '{name}{type}'", level=Qgis.Warning, duration=3)
+                    self.parent.dlg.messageBar.pushMessage(f"No structures found with name '{name}'", level=Qgis.Warning, duration=3)
 
                 return
 
@@ -123,10 +202,12 @@ class StructuresTool():
         self.active_structure = name
 
         # draw ns and ew for map
-        self.create_structures_points(name, group_map_helper, rows_ew, "map_ew")
-        self.create_structures_points(name, group_map_helper, rows_ew, "label", "map_ew")
-        self.create_structures_points(name, group_map_helper, rows_ns, "map_ns")
-        self.create_structures_points(name, group_map_helper, rows_ns, "label", "map_ns")
+        if rows_ew:
+            self.create_structures_points(name, group_map_helper, rows_ew, "map_ew")
+            self.create_structures_points(name, group_map_helper, rows_ew, "label", "map_ew")
+        if rows_ns:
+            self.create_structures_points(name, group_map_helper, rows_ns, "map_ns")
+            self.create_structures_points(name, group_map_helper, rows_ns, "label", "map_ns")
 
         # add empty layers
         self.create_structure_empty(name, "map", group_map)
@@ -135,13 +216,15 @@ class StructuresTool():
     def create_structure(self, name, type, group):
         """ get structure from db and create as layer """
 
+        self._pump_ui()
+
         db_type = type
         if type == "map" or type == "no":
             db_type = ""
 
         sql = f"SELECT * FROM view_formas WHERE nom_nivel='{name}{db_type}'"
-        rows = self.structures_db_obj.get_rows(sql)
-        if not rows or rows == None or len(rows) == 0:
+        rows = self._query_rows_with_spinner(sql)
+        if not rows or len(rows) == 0:
             return False
 
         if type == "no":
@@ -153,20 +236,25 @@ class StructuresTool():
         if type == "map":
             self.parent.iface.mapCanvas().setExtent(bookmark.extent())
 
+        self._pump_ui()
         return rows
 
 
     def create_structure_empty(self, name, type, group):
         """ get empty structures """
 
+        self._pump_ui()
         self.create_structures_empty(name, type, "polygon", group)
         self.create_structures_empty(name, type, "linestring", group)
         self.create_structures_empty(name, type, "multilinestring", group)
         self.create_map_theme(name, type)
+        self._pump_ui()
 
 
     def create_structures_empty(self, name, type, geom_type, group):
         """ create empty vector layer with given geom type """
+
+        self._pump_ui()
 
         if type == "" or type == "ns" or type == "ew":
             field_names = FIELDS_NS_EW_EMPTY
@@ -176,18 +264,21 @@ class StructuresTool():
         layer = self.utils.create_vector_layer(f"{name}_{type}_{geom_type}", geom_type, group, field_names)
         layer_path = os.path.join(self.parent.dlg.structures_workspace.filePath(), "structures", name, "layers_" + name)
         self.utils.save_layer_gpkg(layer, layer_path)
+        self._pump_ui()
 
         symbology_path = os.path.join(self.parent.utils.get_path_qml(), f"structures_{geom_type}.qml")
         layer.loadNamedStyle(symbology_path)
 
         if type == "map":
-
             self.utils.apply_dictionaries_to_layer(layer)
             self.utils.calculate_length_area(layer)
+            self._pump_ui()
 
 
     def create_structures_points(self, name, group, rows, type, label_type=None):
         """ make vector layer with points """
+
+        self._pump_ui()
 
         # invert NS or EW
         invert = 1
@@ -220,7 +311,10 @@ class StructuresTool():
             pos_x = 3 # x
             pos_y = 5 # z
 
-        for row in rows:
+        for idx, row in enumerate(rows):
+            if idx % 200 == 0:
+                self._pump_ui()
+
             feature = QgsFeature()
             point = QgsPointXY(row[pos_x] * invert, row[pos_y])
             geometry = QgsGeometry.fromPointXY(point)
@@ -240,6 +334,8 @@ class StructuresTool():
             point_layer.addFeature(feature)
            
         point_layer.commitChanges()
+        self._pump_ui()
+
         self.parent.iface.setActiveLayer(point_layer)
         self.parent.iface.zoomToActiveLayer()
 
@@ -254,6 +350,7 @@ class StructuresTool():
 
         path = os.path.join(self.parent.dlg.structures_workspace.filePath(), "structures", name, "layers_" + name)
         self.utils.save_layer_gpkg(point_layer, path)
+        self._pump_ui()
 
         return point_layer
 
@@ -262,7 +359,6 @@ class StructuresTool():
         """ create map theme from given layers """
 
         mapThemesCollection = QgsProject.instance().mapThemeCollection()
-        mapThemes = mapThemesCollection.mapThemes()
         layersToChanges = [
             #f"{name}_{type}",
             #f"{name}_{type}_label", 
@@ -370,6 +466,8 @@ class StructuresTool():
         # print("active", self.active_structure)
         layout_manager = QgsProject.instance().layoutManager()
         layout = layout_manager.layoutByName("structures")
+        if layout is None:
+            return
 
         # set active structure to layout variable
         print("0:", self.active_structure)
@@ -397,16 +495,18 @@ class StructuresTool():
     def create_structures_3d(self):
         """ create structures 3d and visualize """
 
+        self._pump_ui()
+
         polygon_layer_2d = self.parent.dlg.structures_layer_3d.currentLayer()
         if polygon_layer_2d is None:
-            self.parent.dlg.messageBar.pushMessage(f"No polygon layer selected!", level=Qgis.Warning, duration=3)
+            self.parent.dlg.messageBar.pushMessage("No polygon layer selected!", level=Qgis.Warning, duration=3)
             return
 
         # get nom_est from gpkg
         unique_nom_est = self.get_unique_nom_est(polygon_layer_2d)
 
         if not unique_nom_est:
-            self.parent.dlg.messageBar.pushMessage(f"Layer not valid for creating 3d structures!", level=Qgis.Warning, duration=3)
+            self.parent.dlg.messageBar.pushMessage("Layer not valid for creating 3d structures!", level=Qgis.Warning, duration=3)
             return
 
         # create 3d layer 
@@ -416,6 +516,7 @@ class StructuresTool():
 
         # get all points from database
         for nom_est in unique_nom_est:
+            self._pump_ui()
             rows = self.load_points_from_db(nom_est)
             if rows:
                 points_layer = self.draw_points(rows, nom_est)
@@ -423,30 +524,33 @@ class StructuresTool():
                 # create 3d from points
                 points = self.get_points_3d(points_layer)
                 polygon_geom = self.create_3d_from_points(points)
-                nom_nivel = self.get_field_value(polygon_layer_2d, "nom_nivel", "nom_est", nom_est)
-                label = self.get_field_value(polygon_layer_2d, "label", "nom_est", nom_est)
-                self.append_polygons_to_layer(polygon_layer, polygon_geom, nom_est, nom_nivel, label)
+                if polygon_geom:
+                    nom_nivel = self.get_field_value(polygon_layer_2d, "nom_nivel", "nom_est", nom_est)
+                    label = self.get_field_value(polygon_layer_2d, "label", "nom_est", nom_est)
+                    self.append_polygons_to_layer(polygon_layer, polygon_geom, nom_est, nom_nivel, label)
             else:
                 print("no rows for nom_est:", nom_est)
 
         if polygon_layer.featureCount() > 0:
             # save to new layer in selected geopackage and show in QGIS
+            self._pump_ui()
             gpkg_path = polygon_layer_2d.source().split("|")[0]
             self.utils.add_layer_to_gpkg(polygon_layer, gpkg_path, polygon_layer_2d.name())
+            self._pump_ui()
 
 
     def get_unique_nom_est(self, layer):
         """ read every feature and create list of unique field values for nom_est """
 
         if not layer.isValid():
-            self.parent.dlg.messageBar.pushMessage(f"Layer failed to load!", level=Qgis.Warning, duration=3)
+            self.parent.dlg.messageBar.pushMessage("Layer failed to load!", level=Qgis.Warning, duration=3)
             return False
 
         # find index of 'nom_est' field
         idx = layer.fields().lookupField('nom_est')
 
         if idx == -1:
-            self.parent.dlg.messageBar.pushMessage(f"Field 'nom_est' not found!", level=Qgis.Warning, duration=3)
+            self.parent.dlg.messageBar.pushMessage("Field 'nom_est' not found!", level=Qgis.Warning, duration=3)
             return False
 
         unique_list = layer.dataProvider().uniqueValues(idx)
@@ -474,9 +578,9 @@ class StructuresTool():
     def load_points_from_db(self, name):
         """ connect to database and load all points with level name = nom_est, "ns", "ew" """
 
-        sql = f"SELECT * FROM view_formas WHERE nom_nivel='{name}' OR  nom_nivel='{name}ns' OR nom_nivel='{name}ew'"
-        rows = self.structures_db_obj.get_rows(sql)
-        if not rows or rows == None or len(rows) == 0:
+        sql = f"SELECT * FROM view_formas WHERE nom_nivel='{name}' OR nom_nivel='{name}ns' OR nom_nivel='{name}ew'"
+        rows = self._query_rows_with_spinner(sql)
+        if not rows or len(rows) == 0:
             return False
 
         return rows
@@ -485,6 +589,8 @@ class StructuresTool():
     def draw_points(self, rows, nom_est):
         """ draw blocks from given database rows """
 
+        self._pump_ui()
+
         # temporary points layer
         points_layer_uri = "PointZ?crs=epsg:25831&field=nom_est:string(10)"
         points_layer = QgsVectorLayer(points_layer_uri, nom_est, "memory")
@@ -492,18 +598,23 @@ class StructuresTool():
 
         points_layer.startEditing()
 
-        for row in rows:
-            fields = QgsFields()
-            fields.append(QgsField("nom_est", QMetaType.QString))
+        fields = QgsFields()
+        fields.append(QgsField("nom_est", QMetaType.QString))
+
+        for idx, row in enumerate(rows):
+            if idx % 200 == 0:
+                self._pump_ui()
+
             feature = QgsFeature(fields)
 
-            point = QgsPoint(row[3], row[4], row[5]) #xy
+            point = QgsPoint(row[3], row[4], row[5]) # xyz
             geometry = QgsGeometry.fromPoint(point)
             feature.setGeometry(geometry)
             feature.setAttributes([row[0]]) # nom_est
             points_layer.addFeature(feature)
 
         points_layer.commitChanges()
+        self._pump_ui()
         #self.parent.iface.setActiveLayer(points_layer)
         #self.parent.iface.zoomToActiveLayer()
 
@@ -513,11 +624,15 @@ class StructuresTool():
     def get_points_3d(self, points_layer):
         """ get all points from PointZ vector layer """
 
+        self._pump_ui()
         points = []
         # Define the acceptable WKB types for points
         point_types = [QgsWkbTypes.Type.Point, QgsWkbTypes.Type.PointZ, QgsWkbTypes.Type.MultiPoint, QgsWkbTypes.Type.MultiPointZ]
 
-        for feature in points_layer.getFeatures():
+        for idx, feature in enumerate(points_layer.getFeatures()):
+            if idx % 500 == 0:
+                self._pump_ui()
+
             geom = feature.geometry()
             wkb_type = geom.wkbType()
             
@@ -528,15 +643,12 @@ class StructuresTool():
 
             # 2. Handle MultiPoint/MultiPointZ features
             if geom.isMultipart():
-                # Safe call to asMultiPoint() because we checked the type above
                 for pt in geom.asMultiPoint():
-                    # Check for 3D capability using pt.is3D()
                     if pt.is3D():
                         points.append((pt.x(), pt.y(), pt.z()))
             # 3. Handle single Point/PointZ features
             else:
                 pt = geom.constGet()
-                # Ensure the point is 3D before extracting coordinates
                 if pt.is3D():
                     points.append((pt.x(), pt.y(), pt.z()))
 
@@ -546,18 +658,24 @@ class StructuresTool():
     def create_3d_from_points(self, points):
         """ create 3d polygon from points """
 
+        self._pump_ui()
+
         if not points or len(points) < 4:
-            self.parent.dlg.messageBar.pushMessage(f"A 3D convex hull requires at least 4 unique points.", level=Qgis.Critical, duration=3)
+            self.parent.dlg.messageBar.pushMessage("A 3D convex hull requires at least 4 unique points.", level=Qgis.Critical, duration=3)
             return False
 
         points_array = np.array(points)
         hull = ConvexHull(points_array)
+        self._pump_ui()
 
         # GeometryCollection Z WKT construction
         polygon_components = [] # List to hold the WKT for each component: '((ring))'
 
         # Iterate through hull simplices (triangular faces)
-        for simplex in hull.simplices:
+        for idx, simplex in enumerate(hull.simplices):
+            if idx % 250 == 0:
+                self._pump_ui()
+
             ring_points_wkt = []
             for i in simplex:
                 x, y, z = points_array[i]
@@ -571,14 +689,14 @@ class StructuresTool():
             polygon_components.append(component_wkt)
 
         # 3. Combine components into the final WKT
-        # WKT format: MULTIPOLYGON Z (((r1)), ((r2)), ...)
         merged_wkt = f"MULTIPOLYGON Z ({', '.join(polygon_components)})"
 
         # Parse the final WKT string
         merged_geom = QgsGeometry.fromWkt(merged_wkt)
+        self._pump_ui()
 
         if not merged_geom or merged_geom.isEmpty():
-            self.parent.dlg.messageBar.pushMessage(f"CRITICAL ERROR: Failed to parse GEOMETRYCOLLECTION Z WKT.", level=Qgis.Critical, duration=3)
+            self.parent.dlg.messageBar.pushMessage("CRITICAL ERROR: Failed to parse GEOMETRYCOLLECTION Z WKT.", level=Qgis.Critical, duration=3)
             return False
 
         return merged_geom
@@ -587,17 +705,21 @@ class StructuresTool():
     def append_polygons_to_layer(self, threed_layer, polygons_geom, nom_est, nom_nivel, label):
         """ append polygon geometries to target polygon 3d layer """
 
-        # Append to Target Layer Provider
+        self._pump_ui()
+
+        # Append to Target Layer Provider (only add SHAPE_volume if not already added on previous loop iteration)
         provider = threed_layer.dataProvider()
-        provider.addAttributes([QgsField("SHAPE_volume", QVariant.Double, "", 10, 3)])
-        threed_layer.updateFields()
+        if threed_layer.fields().lookupField("SHAPE_volume") == -1:
+            provider.addAttributes([QgsField("SHAPE_volume", QVariant.Double, "", 10, 3)])
+            threed_layer.updateFields()
 
         feature = QgsFeature(threed_layer.fields())
         feature.setGeometry(polygons_geom) 
         #calculated_volume = self.utils.calculate_multipolygon_z_volume(polygons_geom)
         calculated_volume = self.utils.calculate_volume_with_trimesh(polygons_geom)
+        self._pump_ui()
+
         feature.setAttributes([nom_nivel, nom_est, label, calculated_volume])
-        threed_layer.addFeature(feature)
 
         threed_layer.startEditing()
         success = provider.addFeatures([feature])
@@ -606,8 +728,9 @@ class StructuresTool():
             threed_layer.commitChanges()
             self.parent.dlg.messageBar.pushMessage(f"SUCCESS: Feature successfully appended to GeoPackage layer '{threed_layer.name()}' via data provider.", level=Qgis.Success, duration=3)
             threed_layer.triggerRepaint()
+            self._pump_ui()
             return True
         else:
             threed_layer.rollBack()
-            self.parent.dlg.messageBar.pushMessage(f"FAILURE: Provider failed to add feature. The GeoPackage rejected the geometry during the edit commit.", level=Qgis.Critical, duration=3)
+            self.parent.dlg.messageBar.pushMessage("FAILURE: Provider failed to add feature. The GeoPackage rejected the geometry during the edit commit.", level=Qgis.Critical, duration=3)
             return False
