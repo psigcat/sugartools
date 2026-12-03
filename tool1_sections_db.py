@@ -77,10 +77,10 @@ class SectionsDbTool():
         )
         self.parent.dlg.filter_expr_btn_db.clicked.connect(self.open_expr_builder)
 
-        self.parent.dlg.anchorpoint_x1_db.valueChanged.connect(lambda:self.set_angle())
-        self.parent.dlg.anchorpoint_y1_db.valueChanged.connect(lambda:self.set_angle())
-        self.parent.dlg.anchorpoint_x2_db.valueChanged.connect(lambda:self.set_angle())
-        self.parent.dlg.anchorpoint_y2_db.valueChanged.connect(lambda:self.set_angle())
+        self.parent.dlg.anchorpoint_x1_db.valueChanged.connect(lambda:self.set_angle2())
+        self.parent.dlg.anchorpoint_y1_db.valueChanged.connect(lambda:self.set_angle2())
+        self.parent.dlg.anchorpoint_x2_db.valueChanged.connect(lambda:self.set_angle2())
+        self.parent.dlg.anchorpoint_y2_db.valueChanged.connect(lambda:self.set_angle2())
         #self.parent.dlg.anchorpoint_angle_db.valueChanged.connect(lambda:self.reset_anchorpoint2())
 
 
@@ -460,10 +460,10 @@ class SectionsDbTool():
 
         if self.parent.dlg.radioDistOblique_db.isChecked():
             # oblique
-            angle = self.get_angle()
-            sec = "NS"
+            angle = self.get_angle2()
+            sec = "EW"
             if (angle > 45 and angle <= 135):
-                sec = "EW"
+                sec = "NS"
 
             vlayer_planta = self.create_dblayer(sec, where_query, layer_type, "3d")
             if vlayer_planta:
@@ -471,6 +471,10 @@ class SectionsDbTool():
                 self.slice_layer_oblique(sec, vlayer_planta, layer_type, "3d")
             vlayer_sec = self.create_dblayer(sec, where_query, layer_type, "3d")
             vlayer_rotated = self.layer_rotate(vlayer_sec)
+
+            # temp show planta rotated
+            #QgsProject.instance().addMapLayer(vlayer_rotated)
+
             vlayer_rotated_2d = self.layer_3d_to_2d(vlayer_rotated, sec)
             if vlayer_rotated_2d:
                 self.slice_layer_oblique(sec, vlayer_rotated_2d, layer_type, "2d")
@@ -502,12 +506,12 @@ class SectionsDbTool():
         Rotates a layer of points clockwise by `angle` (in degrees) around (origin_x, origin_y).
         """
         self._pump_ui()
-        angle = self.get_angle()
-        origin_x = self.parent.dlg.anchorpoint_x2_db.value()
-        origin_y = self.parent.dlg.anchorpoint_y2_db.value()
+        angle = self.get_angle2()
+        origin_x = self.parent.dlg.anchorpoint_x1_db.value()
+        origin_y = self.parent.dlg.anchorpoint_y1_db.value()
         if angle > 90:
-            origin_x = self.parent.dlg.anchorpoint_x1_db.value()
-            origin_y = self.parent.dlg.anchorpoint_y1_db.value()
+            origin_x = self.parent.dlg.anchorpoint_x2_db.value()
+            origin_y = self.parent.dlg.anchorpoint_y2_db.value()
 
         params = {
             'INPUT': layer,
@@ -1055,6 +1059,39 @@ class SectionsDbTool():
         self.parent.dlg.anchorpoint_angle_db.setValue(self.calc_angle([x1, y1], [x2, y2]))
 
 
+    def get_angle2(self):
+        """ Get angle from anchor points or angle field """
+        if not self.is_anchor_points():
+            self.parent.dlg.messageBar.pushMessage("You must specify anchor points.", level=Qgis.Critical, duration=3)
+            return False
+
+        angle = self.parent.dlg.anchorpoint_angle_db.value()
+        return angle
+
+
+    def calc_angle2(self, P1, P2): 
+        """ Given two points as lists, calculate the angle of vector P1-P2 repect horizontal clockwise. """
+
+        V = [P2[0]-P1[0], P2[1]-P1[1]]
+        if V[0] < 0 and V[1] < 0 or V[0] > 0 and V[1] < 0:
+            V = [V[0]*(-1), V[1]*(-1)]
+        
+        return math.degrees(math.acos(V[0]/(math.sqrt(V[0]**2 + V[1]**2))))
+
+
+    def set_angle2(self):
+        """Set field angle with value calculated from points."""
+        x1 = self.parent.dlg.anchorpoint_x1_db.value()
+        y1 = self.parent.dlg.anchorpoint_y1_db.value()
+        x2 = self.parent.dlg.anchorpoint_x2_db.value()
+        y2 = self.parent.dlg.anchorpoint_y2_db.value()
+
+        if x1 == x2 and y1 == y2:
+            return
+
+        self.parent.dlg.anchorpoint_angle_db.setValue(self.calc_angle2([x1, y1], [x2, y2]))
+
+
     def reset_anchorpoint2(self):
         """Reset point fields."""
         self.parent.dlg.anchorpoint_x2_db.clear()
@@ -1073,7 +1110,7 @@ class SectionsDbTool():
         y2 = self.parent.dlg.anchorpoint_y2_db.value()
 
         step = self.parent.dlg.sections_thickness_db.value()
-        angle_deg = self.get_angle()
+        angle_deg = self.get_angle2()
         angle_rad = math.radians(angle_deg)
         cos_a = math.cos(angle_rad)
         sin_a = math.sin(angle_rad)
