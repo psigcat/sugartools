@@ -1,7 +1,26 @@
 from qgis.PyQt.QtCore import Qt
-from qgis.PyQt.QtWidgets import QProgressBar
 from qgis.gui import QgsExpressionBuilderDialog
-from qgis.core import Qgis, QgsProject, QgsVectorLayer, QgsSymbol, QgsMarkerSymbol, QgsSimpleFillSymbolLayer, QgsRendererCategory, QgsCategorizedSymbolRenderer, QgsLayerTreeLayer, QgsLayerTreeNode, QgsLayerTreeGroup, QgsExpressionContextUtils, QgsFeatureRequest, QgsExpressionContext, QgsProviderRegistry, QgsFeature, QgsLayout, QgsExpression
+from qgis.core import (
+    Qgis,
+    QgsProject,
+    QgsVectorLayer,
+    QgsSymbol,
+    QgsMarkerSymbol,
+    QgsSimpleFillSymbolLayer,
+    QgsRendererCategory,
+    QgsCategorizedSymbolRenderer,
+    QgsLayerTreeLayer,
+    QgsLayerTreeNode,
+    QgsLayerTreeGroup,
+    QgsExpressionContextUtils,
+    QgsFeatureRequest,
+    QgsExpressionContext,
+    QgsProviderRegistry,
+    QgsFeature,
+    QgsLayout,
+    QgsExpression,
+    QgsProcessingFeedback,
+)
 
 import os
 import processing
@@ -32,6 +51,20 @@ class SectionsTool():
         self.databases = {}
 
         self.utils = utils(self.parent)
+
+
+    def _pump_ui(self):
+        """Keep WaitingSpinner animating smoothly during main-thread file/GPKG loops."""
+        if getattr(self.parent, "spinner", None) is not None:
+            self.parent.spinner.pump()
+
+
+    def _make_feedback(self) -> QgsProcessingFeedback:
+        """Keep WaitingSpinner animating inside C++ processing.run() calls."""
+        fb = QgsProcessingFeedback()
+        if getattr(self.parent, "spinner", None) is not None:
+            fb.progressChanged.connect(lambda _p: self.parent.spinner.pump())
+        return fb
 
 
     def get_two_section_layers(self):
@@ -104,7 +137,7 @@ class SectionsTool():
     def load_file(self, file, group, csv_params_coords, prefix, inverted=False):
         """ load csv file as vector layer """
 
-        # print("import file", file)
+        self._pump_ui()
 
         inverted_str = ""
         if inverted:
@@ -129,10 +162,12 @@ class SectionsTool():
 
         layer_name = prefix + "_" + layer_name
         csv_layer = QgsVectorLayer(uri, "Pnt" + layer_name + inverted_str, "delimitedtext")
+        self._pump_ui()
 
         # save to geopackage
         path = os.path.join(self.secciones_path, "sections")
         self.utils.save_layer_gpkg(csv_layer, path)
+        self._pump_ui()
 
         gpkg_layer = QgsVectorLayer(os.path.join(path, csv_layer.name() + ".gpkg"), csv_layer.name())
         #QgsProject.instance().addMapLayer(gpkg_layer, False)
@@ -161,7 +196,7 @@ class SectionsTool():
             # !!! only for first layer !!!
             # self.write_layout_yacimiento(gpkg_layer)
 
-        self.progress.setValue(self.progress.value() + 1)
+        self._pump_ui()
 
 
     def set_symbology(self, layer, overlay=False):
@@ -181,6 +216,7 @@ class SectionsTool():
 
         file_list = []
         for root_dir, dirs, files in os.walk(self.secciones_path):
+            self._pump_ui()
             for folder in dirs:
                 if self.parent.dlg.radioPoints.isChecked() and folder.find(POINT_PATTERN) != -1 or self.parent.dlg.radioBlocks.isChecked() and folder.find(BLOCK_PATTERN) != -1 or self.parent.dlg.radioPointsBlocks.isChecked() and folder.find(POINT_PATTERN) != -1 or self.parent.dlg.radioPointsBlocks.isChecked() and folder.find(BLOCK_PATTERN) != -1:
 
@@ -222,47 +258,45 @@ class SectionsTool():
         success = False
         self.secciones_path = self.parent.dlg.workspace.filePath()
 
-        file_count = 0
-        # !!! hace falta limitarlo al directoria usado !!!
-        for root_dir, cur_dir, files in os.walk(self.secciones_path):
-            file_count += len(files)
-        self.progress, self.progress_msg = self.utils.initProgressBar("Import sections...", file_count)
-        
-        if self.parent.dlg.section_ew.isChecked():
-            file_list = self.get_file_list(SECTION_EW_PATTERN)
-            if file_list:
-                success = True
-                group = self.utils.create_group(label + SECTION_EW_PATTERN[1:] + " cross-sections")
-                for file in file_list:
-                    self.load_file(file, group, CSV_PARAMS_COORDS_EW, SECTION_EW_PATTERN)
+        if getattr(self.parent, "spinner", None) is not None:
+            self.parent.spinner.start()
+        self._pump_ui()
 
-        if self.parent.dlg.section_ns.isChecked():
-            file_list = self.get_file_list(SECTION_NS_PATTERN)
-            if file_list:
-                success = True
-                group = self.utils.create_group(label + SECTION_NS_PATTERN[1:] + " cross-sections")
-                for file in file_list:
-                    self.load_file(file, group, CSV_PARAMS_COORDS_NS, SECTION_NS_PATTERN)
+        try:
+            if self.parent.dlg.section_ew.isChecked():
+                file_list = self.get_file_list(SECTION_EW_PATTERN)
+                if file_list:
+                    success = True
+                    group = self.utils.create_group(label + SECTION_EW_PATTERN[1:] + " cross-sections")
+                    for file in file_list:
+                        self.load_file(file, group, CSV_PARAMS_COORDS_EW, SECTION_EW_PATTERN)
 
-        if self.parent.dlg.section_ew_inverted.isChecked():
-            file_list = self.get_file_list(SECTION_EW_PATTERN)
-            if file_list:
-                success = True
-                group = self.utils.create_group(label + SECTION_EW_PATTERN[1:] + " cross-sections")
-                for file in file_list:
-                    self.load_file(file, group, CSV_PARAMS_COORDS_EW_NEG, SECTION_EW_PATTERN, True)
+            if self.parent.dlg.section_ns.isChecked():
+                file_list = self.get_file_list(SECTION_NS_PATTERN)
+                if file_list:
+                    success = True
+                    group = self.utils.create_group(label + SECTION_NS_PATTERN[1:] + " cross-sections")
+                    for file in file_list:
+                        self.load_file(file, group, CSV_PARAMS_COORDS_NS, SECTION_NS_PATTERN)
 
-        if self.parent.dlg.section_ns_inverted.isChecked():
-            file_list = self.get_file_list(SECTION_NS_PATTERN)
-            if file_list:
-                success = True
-                group = self.utils.create_group(label + SECTION_NS_PATTERN[1:] + " cross-sections")
-                for file in file_list:
-                    self.load_file(file, group, CSV_PARAMS_COORDS_NS_NEG, SECTION_NS_PATTERN, True)
+            if self.parent.dlg.section_ew_inverted.isChecked():
+                file_list = self.get_file_list(SECTION_EW_PATTERN)
+                if file_list:
+                    success = True
+                    group = self.utils.create_group(label + SECTION_EW_PATTERN[1:] + " cross-sections")
+                    for file in file_list:
+                        self.load_file(file, group, CSV_PARAMS_COORDS_EW_NEG, SECTION_EW_PATTERN, True)
 
-        # remove progress bar
-        self.progress.setValue(100)
-        self.parent.dlg.messageBar.popWidget(self.progress_msg)
+            if self.parent.dlg.section_ns_inverted.isChecked():
+                file_list = self.get_file_list(SECTION_NS_PATTERN)
+                if file_list:
+                    success = True
+                    group = self.utils.create_group(label + SECTION_NS_PATTERN[1:] + " cross-sections")
+                    for file in file_list:
+                        self.load_file(file, group, CSV_PARAMS_COORDS_NS_NEG, SECTION_NS_PATTERN, True)
+        finally:
+            if getattr(self.parent, "spinner", None) is not None:
+                self.parent.spinner.stop()
 
         if not success:
             self.parent.dlg.messageBar.pushMessage(f"No files imported, workspace has to have UA folder with points data or FO folder with blocks data.", level=Qgis.Warning)
@@ -284,11 +318,9 @@ class SectionsTool():
     def has_matches(self, active_layer, expression):
         """ check if any feature in layer matches expression """
 
-        request = QgsFeatureRequest().setFilterExpression(expression)
-        matches = 0
-        for f in active_layer.getFeatures(request):
-           matches += 1
-        if matches > 0:
+        self._pump_ui()
+        request = QgsFeatureRequest().setFilterExpression(expression).setLimit(1)
+        for _ in active_layer.getFeatures(request):
             return True
 
         return False
@@ -434,8 +466,9 @@ class SectionsTool():
         """ create blocks from point layer """
 
         print("create block", layer.name(), file)
+        self._pump_ui()
 
-        uri_components = QgsProviderRegistry.instance().decodeUri(layer.dataProvider().name(), layer.publicSource());
+        uri_components = QgsProviderRegistry.instance().decodeUri(layer.dataProvider().name(), layer.publicSource())
 
         field = 'dib_pieza'
         if self.parent.dlg.radioPointsBlocks.isChecked() and layer.name().find(BLOCK_PATTERN) > -1:
@@ -450,7 +483,8 @@ class SectionsTool():
             'OUTPUT': 'TEMPORARY_OUTPUT'
         }
 
-        result = processing.run("qgis:minimumboundinggeometry", params)
+        result = processing.run("qgis:minimumboundinggeometry", params, feedback=self._make_feedback())
+        self._pump_ui()
 
         QgsProject.instance().addMapLayer(result['OUTPUT'], False)
         layer_group.addChildNode(QgsLayerTreeLayer(result['OUTPUT']))
@@ -467,6 +501,7 @@ class SectionsTool():
 
         path = os.path.join(self.secciones_path, "sections")
         self.utils.save_layer_gpkg(result['OUTPUT'], path)
+        self._pump_ui()
 
         # delete point layer
         if self.parent.dlg.option_polygons.isChecked(): #and self.parent.dlg.radioPointsBlocks.isChecked() and layer.name().find(BLOCK_PATTERN) > -1:
@@ -478,7 +513,7 @@ class SectionsTool():
     def filter_layer_points(self, layer, group):
         """ filter active layer by query and selected options """
 
-        #print("filter", layer.name())
+        self._pump_ui()
 
         expr = ""
         # filter_expr = self.parent.dlg.filter_expr.text()
@@ -517,6 +552,7 @@ class SectionsTool():
         symbology = self.parent.dlg.symbology.currentText()
         symbology_name = symbology.split(".qml")[0]
         layer_final.saveStyleToDatabase(symbology_name, "", True, "")
+        self._pump_ui()
 
         if self.parent.dlg.filter_expr.text() != "" and self.parent.dlg.symbology_overlay.currentText() != COMBO_SELECT:
             self.duplicate_layer(layer_final, group)
@@ -526,11 +562,13 @@ class SectionsTool():
         """ duplicate existing layer in layer group """
 
         print("make overlay for layer", layer.name())
+        self._pump_ui()
 
         layer_clone = QgsVectorLayer(layer.source(), layer.name() + "_overlay")
         layer_clone.setName(layer.name() + "_overlay")
         path = os.path.join(self.secciones_path, "sections")
         self.utils.save_layer_gpkg(layer_clone, path, False)
+        self._pump_ui()
 
         layer_final = self.remove_filtered_features(layer_clone.name(), True, self.parent.dlg.filter_expr.text())
         QgsProject.instance().addMapLayer(layer_final, False)
@@ -542,15 +580,17 @@ class SectionsTool():
         symbology = self.parent.dlg.symbology_overlay.currentText()
         symbology_name = symbology.split(".qml")[0]
         layer_final.saveStyleToDatabase(symbology_name, "", True, "")
+        self._pump_ui()
 
 
     def remove_filtered_features(self, layer_name, overlay, filter_text):
         """ remove all features from vector layer which are filtered out """
 
+        self._pump_ui()
         path = os.path.join(self.secciones_path, "sections")
         layer = QgsVectorLayer(path + f"/{layer_name}.gpkg|layername={layer_name}", layer_name)
 
-        print("remove filtered features for layer", layer.name(), len(list(layer.getFeatures())))
+        print("remove filtered features for layer", layer.name(), layer.featureCount())
 
         # get expression
         symbology = self.parent.dlg.symbology.currentText()
@@ -570,6 +610,7 @@ class SectionsTool():
         print("inverse filter", inverse_expression)
         request = QgsFeatureRequest(QgsExpression(inverse_expression))
         ids_to_delete = [f.id() for f in layer.getFeatures(request)]
+        self._pump_ui()
 
         # Delete the features
         if ids_to_delete:
@@ -582,6 +623,7 @@ class SectionsTool():
             print("Failed to commit changes:", layer.name(), layer.commitErrors())
 
         layer.setSubsetString("")
+        self._pump_ui()
 
         return layer
 
