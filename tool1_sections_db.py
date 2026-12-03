@@ -473,15 +473,13 @@ class SectionsDbTool():
 
             vlayer_planta = self.create_dblayer(sec, where_query, layer_type, "3d")
             if vlayer_planta:
-                self.slice_layer_oblique(sec, vlayer_planta, layer_type, False)
+                folder_name = self.slice_layer_oblique(sec, vlayer_planta, layer_type, False)
             vlayer_sec = self.create_dblayer(sec, where_query, layer_type, "3d")
             vlayer_rotated = self.layer_rotate(vlayer_sec)
+            self.add_3d_layer_as_2d(vlayer_rotated, sec, layer_type, folder_name)
 
             # debug: show planta rotated
             # QgsProject.instance().addMapLayer(vlayer_rotated)
-
-            if vlayer_rotated:
-                self.slice_layer_oblique(sec, vlayer_rotated, layer_type)
 
             return
 
@@ -533,7 +531,7 @@ class SectionsDbTool():
         return layer_rotated
 
 
-    def layer_3d_to_2d(self, layer3d, section_type):
+    def add_3d_layer_as_2d(self, layer3d, section_type, layer_type, folder_name, apply_symbology=True):
         """
         Converts a pointz layer into a point layer using x or y coord together with the z coord.
         """
@@ -561,6 +559,18 @@ class SectionsDbTool():
 
         layer2d = result["OUTPUT"]
         layer2d.setName(f"{layer3d.name()}")
+
+        path = os.path.join(self.workspace_path, folder_name)
+        self.utils.save_layer_gpkg(layer2d, path)
+
+        if layer_type == 'UA':
+            QgsProject.instance().addMapLayer(layer2d, True)
+            self.apply_symbology(layer2d, path)
+        elif layer_type == 'FO':
+            blocks_layer = self.get_blocks(layer2d, path)
+            if blocks_layer:
+                self.utils_3d.create_polygon_3d(blocks_layer, layer2d, path)
+
 
         return layer2d
 
@@ -1110,38 +1120,42 @@ class SectionsDbTool():
         features = list(layer.getFeatures(request))
         self._pump_ui()
 
-        if features:
-            name = "Azdo_oblicua"
+        if not features:
+            return None
+
+        name = "Azdo_oblicua"
+        if apply_symbology:
+            name = f"{layer_type_name}_oblicua"
+        layer_name = f"{name}_{int(step)}_from_X{int(x1)}_Y{int(y1)}"
+        if self.is_anchor_points():
+            layer_name += f"_to_X{int(x2)}_Y{int(y2)}"
+
+        if layer.name().endswith(EXT_ROTATED):
+            layer_name +=  EXT_ROTATED
+
+        uri = f"{wkb_type}?crs={crs_authid}"
+        mem_layer = QgsVectorLayer(uri, layer_name, "memory")
+        mem_layer_data = mem_layer.dataProvider()
+
+        mem_layer_data.addAttributes(layer.fields())
+        mem_layer.updateFields()
+
+        mem_layer_data.addFeatures(features)
+        mem_layer.updateExtents()
+
+        slice_save_path = os.path.join(self.workspace_path, folder_name)
+        self.utils.save_layer_gpkg(mem_layer, slice_save_path)
+        self._pump_ui()
+
+        if layer_type == 'UA':
+            QgsProject.instance().addMapLayer(mem_layer, True)
             if apply_symbology:
-                name = f"{layer_type_name}_oblicua"
-            layer_name = f"{name}_{int(step)}_from_X{int(x1)}_Y{int(y1)}"
-            if self.is_anchor_points():
-                layer_name += f"_to_X{int(x2)}_Y{int(y2)}"
+                self.apply_symbology(mem_layer, slice_save_path)
+            else:
+                self.set_symbology_simple(mem_layer)
+        elif layer_type == 'FO':
+            blocks_layer = self.get_blocks(mem_layer, slice_save_path)
+            if blocks_layer:
+                self.utils_3d.create_polygon_3d(blocks_layer, mem_layer, slice_save_path)
 
-            if layer.name().endswith(EXT_ROTATED):
-                layer_name +=  EXT_ROTATED
-
-            uri = f"{wkb_type}?crs={crs_authid}"
-            mem_layer = QgsVectorLayer(uri, layer_name, "memory")
-            mem_layer_data = mem_layer.dataProvider()
-
-            mem_layer_data.addAttributes(layer.fields())
-            mem_layer.updateFields()
-
-            mem_layer_data.addFeatures(features)
-            mem_layer.updateExtents()
-
-            slice_save_path = os.path.join(self.workspace_path, folder_name)
-            self.utils.save_layer_gpkg(mem_layer, slice_save_path)
-            self._pump_ui()
-
-            if layer_type == 'UA':
-                QgsProject.instance().addMapLayer(mem_layer, True)
-                if apply_symbology:
-                    self.apply_symbology(mem_layer, slice_save_path)
-                else:
-                    self.set_symbology_simple(mem_layer)
-            elif layer_type == 'FO':
-                blocks_layer = self.get_blocks(mem_layer, slice_save_path)
-                if blocks_layer:
-                    self.utils_3d.create_polygon_3d(blocks_layer, mem_layer, slice_save_path)
+        return folder_name
