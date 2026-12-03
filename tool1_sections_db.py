@@ -433,8 +433,10 @@ class SectionsDbTool():
                 where_query += " AND nom_nivel LIKE '%bl' AND dib_pieza is not NULL "
 
                 self.import_dblayer(layer_type, where_query)
+
         finally:
             self.parent.spinner.stop()
+            self.parent.dlg.messageBar.pushMessage("Sections created successfully.", level=Qgis.Success, duration=5)
 
 
     def import_dblayer(self, layer_type, where_query):
@@ -472,8 +474,8 @@ class SectionsDbTool():
             vlayer_sec = self.create_dblayer(sec, where_query, layer_type, "3d")
             vlayer_rotated = self.layer_rotate(vlayer_sec)
 
-            # temp show planta rotated
-            #QgsProject.instance().addMapLayer(vlayer_rotated)
+            # debug: show planta rotated
+            # QgsProject.instance().addMapLayer(vlayer_rotated)
 
             vlayer_rotated_2d = self.layer_3d_to_2d(vlayer_rotated, sec)
             if vlayer_rotated_2d:
@@ -678,7 +680,7 @@ class SectionsDbTool():
         self.parent.iface.zoomToActiveLayer()
         self._pump_ui()
 
-        self.parent.dlg.messageBar.pushMessage("Planta created successfully.", level=Qgis.Success, duration=5)
+        # self.parent.dlg.messageBar.pushMessage("Planta created successfully.", level=Qgis.Success, duration=5)
 
         return True
 
