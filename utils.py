@@ -647,21 +647,6 @@ class utils:
         return None
 
 
-    def initProgressBar(self, msg, count):
-        """Show progress bar."""
-
-        messageBar = self.parent.dlg.messageBar
-
-        progressMessageBar = messageBar.createMessage(msg)
-        progress = QProgressBar()
-        progress.setMaximum(count)
-        progress.setAlignment(Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignVCenter)
-        progressMessageBar.layout().addWidget(progress)
-        messageBar.pushWidget(progressMessageBar, Qgis.Info)
-
-        return progress, progressMessageBar
-
-
     def select_layer(self):
         """ zoom to selected layer and hide all not selected layers """
 
