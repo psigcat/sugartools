@@ -1,7 +1,7 @@
-from qgis.PyQt.QtCore import Qt, QFile, QMetaType, QPointF, QIODevice, QSettings
+from qgis.PyQt.QtCore import QFile, QMetaType, QPointF, QIODevice, QSettings
 from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtXml import QDomDocument
-from qgis.PyQt.QtWidgets import QAction, QLineEdit, QPlainTextEdit, QComboBox, QCheckBox, QProgressBar
+from qgis.PyQt.QtWidgets import QAction, QLineEdit, QPlainTextEdit, QComboBox, QCheckBox
 from qgis.gui import QgsFileWidget, QgsMapLayerComboBox, QgsDoubleSpinBox
 from qgis.core import Qgis, QgsProject, QgsSettings, QgsVectorLayer, QgsVectorFileWriter, QgsCoordinateTransform, QgsCoordinateReferenceSystem, QgsLayerTreeLayer, QgsLayerTreeNode, QgsLayerTreeGroup, QgsMapThemeCollection, QgsWkbTypes, QgsPrintLayout, QgsReadWriteContext, QgsCoordinateReferenceSystemRegistry, QgsApplication, QgsMapLayerStyle, QgsFeatureRequest, QgsVectorDataProvider, QgsEditorWidgetSetup, QgsField, QgsDefaultValue, QgsCategorizedSymbolRenderer, QgsMarkerSymbol, QgsRendererCategory, QgsFontMarkerSymbolLayer, QgsUnitTypes, QgsProviderRegistry
 
