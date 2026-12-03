@@ -439,6 +439,9 @@ class SectionsDbTool():
             self.parent.spinner.stop()
             self.parent.dlg.messageBar.pushMessage("Sections created successfully.", level=Qgis.Success, duration=5)
 
+            # close dialog
+            self.parent.dlg.close()
+
 
     def import_dblayer(self, layer_type, where_query):
         """ import layers from database """

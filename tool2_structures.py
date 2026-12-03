@@ -158,6 +158,9 @@ class StructuresTool():
             if getattr(self.parent, "spinner", None) is not None:
                 self.parent.spinner.stop()
 
+            # close dialog
+            self.parent.dlg.close()
+
 
     def create_structures_2d(self, name):
         """ create structures and visualize """
