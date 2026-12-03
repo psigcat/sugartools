@@ -33,6 +33,7 @@ MATERIA_SELECTED = ['muestras', 'sedimento', 'no coordenad']
 TABLE_NAME = 'view_secciones'
 ORTO = "sec_orthogonal"
 OBLI = "sec_oblique"
+EXT_ROTATED = "_rotated"
 
 
 class SectionsDbTool():
@@ -469,17 +470,16 @@ class SectionsDbTool():
 
             vlayer_planta = self.create_dblayer(sec, where_query, layer_type, "3d")
             if vlayer_planta:
-                print(vlayer_planta.name())
-                self.slice_layer_oblique(sec, vlayer_planta, layer_type, "3d")
+                self.slice_layer_oblique(sec, vlayer_planta, layer_type, False)
             vlayer_sec = self.create_dblayer(sec, where_query, layer_type, "3d")
             vlayer_rotated = self.layer_rotate(vlayer_sec)
 
             # debug: show planta rotated
             # QgsProject.instance().addMapLayer(vlayer_rotated)
 
-            vlayer_rotated_2d = self.layer_3d_to_2d(vlayer_rotated, sec)
-            if vlayer_rotated_2d:
-                self.slice_layer_oblique(sec, vlayer_rotated_2d, layer_type, "2d")
+            if vlayer_rotated:
+                self.slice_layer_oblique(sec, vlayer_rotated, layer_type)
+
             return
 
         if self.parent.dlg.section_ew_db.isChecked():
@@ -524,7 +524,10 @@ class SectionsDbTool():
 
         result = processing.run("native:rotatefeatures", params, feedback=self._make_feedback())
         self._pump_ui()
-        return result['OUTPUT']
+        layer_rotated = result['OUTPUT']
+        layer_rotated.setName(f"{layer.name()}{EXT_ROTATED}")
+
+        return layer_rotated
 
 
     def layer_3d_to_2d(self, layer3d, section_type):
@@ -1067,7 +1070,7 @@ class SectionsDbTool():
         self.parent.dlg.anchorpoint_y2_db.clear()
 
 
-    def slice_layer_oblique(self, section_type, layer, layer_type, geom_type):
+    def slice_layer_oblique(self, section_type, layer, layer_type, apply_symbology=True):
         """Creates a single slice as memory layers based on an oblique baseline."""
         if not self.is_anchor_points():
             self.parent.dlg.messageBar.pushMessage("You must specify anchor points.", level=Qgis.Critical, duration=3)
@@ -1106,11 +1109,14 @@ class SectionsDbTool():
 
         if features:
             name = "Azdo_oblicua"
-            if geom_type == "3d":
+            if apply_symbology:
                 name = f"{layer_type_name}_oblicua"
             layer_name = f"{name}_{int(step)}_from_X{int(x1)}_Y{int(y1)}"
             if self.is_anchor_points():
                 layer_name += f"_to_X{int(x2)}_Y{int(y2)}"
+
+            if layer.name().endswith(EXT_ROTATED):
+                layer_name +=  EXT_ROTATED
 
             uri = f"{wkb_type}?crs={crs_authid}"
             mem_layer = QgsVectorLayer(uri, layer_name, "memory")
@@ -1128,13 +1134,11 @@ class SectionsDbTool():
 
             if layer_type == 'UA':
                 QgsProject.instance().addMapLayer(mem_layer, True)
-                if geom_type == "2d":
+                if apply_symbology:
                     self.apply_symbology(mem_layer, slice_save_path)
                 else:
                     self.set_symbology_simple(mem_layer)
             elif layer_type == 'FO':
-                self.create_blocks(mem_layer, slice_save_path)
-                # blocks_layer = self.get_blocks(mem_layer, slice_save_path)
-                # if blocks_layer:
-                #     self.utils_3d.create_polygon_3d(blocks_layer, mem_layer, slice_save_path)
-                #     # self.parent.iface.setActiveLayer(blocks_layer)
+                blocks_layer = self.get_blocks(mem_layer, slice_save_path)
+                if blocks_layer:
+                    self.utils_3d.create_polygon_3d(blocks_layer, mem_layer, slice_save_path)
