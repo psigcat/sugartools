@@ -31,6 +31,12 @@ class ExtractblocksTool():
         self.preselect_layer()
 
 
+    def _pump_ui(self):
+        """Keep WaitingSpinner animating smoothly during main-thread extraction loops."""
+        if getattr(self.parent, "spinner", None) is not None:
+            self.parent.spinner.pump()
+
+
     def preselect_layer(self):
         """ preselect reltable """
 
@@ -60,45 +66,44 @@ class ExtractblocksTool():
         extract_layer = QgsProject.instance().mapLayersByName(extract_table)[0]
         restricted_uas = self.parent.dlg.extract_restrict.text().split(",")
 
-        feature_count = len(list(extract_layer.getFeatures()))
+        if getattr(self.parent, "spinner", None) is not None:
+            self.parent.spinner.start()
+        self._pump_ui()
 
-        i = 0
+        try:
+            for feature in extract_layer.getFeatures():
+                self._pump_ui()
+                attributes = feature.attributes()
 
-        for feature in extract_layer.getFeatures():
-            attributes = feature.attributes()
+                try:
+                    id_bloque = feature.attribute("id_bloque")
+                    ua = feature.attribute("id_UA")
+                    position = feature.attribute("posicion")
+                except KeyError as e:
+                    self.parent.dlg.messageBar.pushMessage(f"Missing attributes in relations table", level=Qgis.Warning, duration=3)
+                    return
 
-            try:
-                id_bloque = feature.attribute("id_bloque")
-                ua = feature.attribute("id_UA")
-                position = feature.attribute("posicion")
-            except KeyError as e:
-                self.parent.dlg.messageBar.pushMessage(f"Missing attributes in relations table", level=Qgis.Warning, duration=3)
-                return
+                if id_bloque:
+                    id_bloque = str(id_bloque)
+                if id_bloque:
+                    ua = str(ua)
+                if position:
+                    position = str(position)
 
-            if id_bloque:
-                id_bloque = str(id_bloque)
-            if id_bloque:
-                ua = str(ua)
-            if position:
-                position = str(position)
+                #print(id_bloque, position, ua, restricted_uas, ua in restricted_uas)
 
-            if i == 0:
-                self.progress, self.progress_msg = self.utils.initProgressBar("Process extraction...", feature_count)
-                #print(extract_table, feature_count)
+                if len(restricted_uas) == 0 or restricted_uas[0].strip() == "" or ua in restricted_uas:
+                    self.add_features(id_bloque, ua, position)
 
-            #print(id_bloque, position, ua, restricted_uas, ua in restricted_uas)
+            #self.reload_layers()
 
-            if len(restricted_uas) == 0 or restricted_uas[0].strip() == "" or ua in restricted_uas:
-                self.add_features(id_bloque, ua, position)
-                self.progress.setValue(self.progress.value() + 1)
+            self.parent.dlg.messageBar.pushMessage(f"Forms extracted and written to working directory", level=Qgis.Success)
+        finally:
+            if getattr(self.parent, "spinner", None) is not None:
+                self.parent.spinner.stop()
 
-            i += 1
-
-        #self.reload_layers()
-
-        self.progress.setValue(100)
-        self.parent.dlg.messageBar.popWidget(self.progress_msg)
-        self.parent.dlg.messageBar.pushMessage(f"Forms extracted and written to working directory", level=Qgis.Success)
+            # close dialog
+            self.parent.dlg.close()
 
 
     def add_features(self, id_bloque, ua, position):
@@ -127,6 +132,7 @@ class ExtractblocksTool():
     def add_feature(self, id_bloque, layer_name, geom_type, dir_name):
         """ write combination to layer files """
 
+        self._pump_ui()
         layer = self.get_layer(layer_name, geom_type, dir_name)
         feature = self.get_feature(id_bloque, geom_type)
 
@@ -169,6 +175,7 @@ class ExtractblocksTool():
         path = self.parent.dlg.extractblocks_folder.filePath()
         path = os.path.join(path, dir_name)
         self.utils.save_layer_gpkg(layer, path)
+        self._pump_ui()
 
         #print("create_layer", layer_name, geom_type, path)
 
@@ -212,6 +219,7 @@ class ExtractblocksTool():
         layer.addFeature(feature)
         layer.commitChanges()
         layer.updateExtents()
+        self._pump_ui()
 
 
     def has_layer(self, name):
