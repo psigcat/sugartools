@@ -38,6 +38,12 @@ class RefittingTool():
         self.utils = utils(self.parent)
 
 
+    def _pump_ui(self):
+        """Keep WaitingSpinner animating smoothly during main-thread loops."""
+        if getattr(self.parent, "spinner", None) is not None:
+            self.parent.spinner.pump()
+
+
     def setup(self):
         """ load initial parameters """
 
@@ -80,22 +86,31 @@ class RefittingTool():
         if file_path == "" or "." not in file_path or not os.path.exists(file_path):
             return
 
-        self.extension = os.path.basename(file_path).split(".")[1]
-        if self.extension == "xls":
-            self.load_xls(file_path)
-        elif self.extension == "xlsx":
-            self.load_xlsx(file_path)
-        elif self.extension == "csv":
-            self.load_csv(file_path)
-        else:
-            self.parent.dlg.messageBar.pushMessage(f"Only .xls, .xlsx and .csv files are supported, {self.extension} selected.", level=Qgis.Warning)
-            return
+        if getattr(self.parent, "spinner", None) is not None:
+            self.parent.spinner.start()
+        self._pump_ui()
+
+        try:
+            self.extension = os.path.basename(file_path).split(".")[1]
+            if self.extension == "xls":
+                self.load_xls(file_path)
+            elif self.extension == "xlsx":
+                self.load_xlsx(file_path)
+            elif self.extension == "csv":
+                self.load_csv(file_path)
+            else:
+                self.parent.dlg.messageBar.pushMessage(f"Only .xls, .xlsx and .csv files are supported, {self.extension} selected.", level=Qgis.Warning)
+                return
+        finally:
+            if getattr(self.parent, "spinner", None) is not None:
+                self.parent.spinner.stop()
 
 
     def load_xls(self, file_path):
         """ load sheets from XLS """
 
         self.book = xlrd.open_workbook(file_path)
+        self._pump_ui()
         print("The number of worksheets is {0}".format(self.book.nsheets))
         print("Worksheet name(s): {0}".format(self.book.sheet_names()))
 
@@ -137,6 +152,8 @@ class RefittingTool():
         self.table = []
 
         for rx in range(1, self.sheet.nrows):
+            if rx % 200 == 0:
+                self._pump_ui()
             row = {}
             for ry in range(self.sheet.ncols):
                 col = self.tablekeys[ry]
@@ -153,6 +170,7 @@ class RefittingTool():
         """ load sheets from XLSX excel sheet """
 
         self.book = openpyxl.load_workbook(file_path)
+        self._pump_ui()
         print("The number of worksheets is {0}".format(len(self.book.sheetnames)))
         print("Worksheet name(s): {0}".format(self.book.sheetnames))
 
@@ -194,6 +212,8 @@ class RefittingTool():
         self.table = []
 
         for rx in range(1, self.sheet.max_row + 1):
+            if rx % 200 == 0:
+                self._pump_ui()
             row = {}
             for ry in range(1, self.sheet.max_column + 1):
                 col = self.tablekeys[ry-1]
@@ -229,7 +249,9 @@ class RefittingTool():
                 i+=1
             #print(self.col_indexes)
 
-            for row in csvreader:
+            for idx, row in enumerate(csvreader):
+                if idx % 200 == 0:
+                    self._pump_ui()
                 row_obj = {}
                 ry = 0
                 for val in row:
@@ -261,32 +283,43 @@ class RefittingTool():
 
         print("process")
 
-        if self.extension == "xls":
-            self.load_xls_data()
-        elif self.extension == "xlsx":
-            self.load_xlsx_data()
-        elif self.extension == "csv":
-            self.load_csv_data()
+        if getattr(self.parent, "spinner", None) is not None:
+            self.parent.spinner.start()
+        self._pump_ui()
 
-        self.read_parts()
-        self.write_parts_to_table()
+        try:
+            if self.extension == "xls":
+                self.load_xls_data()
+            elif self.extension == "xlsx":
+                self.load_xlsx_data()
+            elif self.extension == "csv":
+                self.load_csv_data()
 
-        # reset vars
-        self.points = {}
-        self.lines = []
-        self.lines_attr = []
+            self.read_parts()
+            self.write_parts_to_table()
 
-        self.process_parts()
-        path = self.write_csv()
+            # reset vars
+            self.points = {}
+            self.lines = []
+            self.lines_attr = []
 
-        group_name = self.sheet_name
-        if group_name == "" or group_name == None:
-            group_name = os.path.basename(self.parent.dlg.refitting_excel.filePath()).split(".")[0]
+            self.process_parts()
+            path = self.write_csv()
 
-        group_name = self.append_coords_to_name(group_name)
-        group = self.utils.create_group(group_name)
-        self.create_point_layer(path, group)
-        self.create_line_layer(path, group)
+            group_name = self.sheet_name
+            if group_name == "" or group_name == None:
+                group_name = os.path.basename(self.parent.dlg.refitting_excel.filePath()).split(".")[0]
+
+            group_name = self.append_coords_to_name(group_name)
+            group = self.utils.create_group(group_name)
+            self.create_point_layer(path, group)
+            self.create_line_layer(path, group)
+        finally:
+            if getattr(self.parent, "spinner", None) is not None:
+                self.parent.spinner.stop()
+
+            # close dialog
+            self.parent.dlg.close()
 
 
     def read_parts(self):
@@ -295,6 +328,8 @@ class RefittingTool():
         self.parts = []
 
         for rx in range(1, self.sheetrows):
+            if rx % 200 == 0:
+                self._pump_ui()
             #print(rx, self.sheet.row(rx))
             
             part_index = self.col_indexes[self.parent.dlg.refitting_part.currentText()]
@@ -362,7 +397,9 @@ class RefittingTool():
     def write_parts_to_table(self):
         """ calculate parts """
 
-        for part in self.parts:
+        for idx, part in enumerate(self.parts):
+            if idx % 200 == 0:
+                self._pump_ui()
             if self.extension == "xls" or self.extension == "csv":
                 row = part["row_num"]
             elif self.extension == "xlsx":
@@ -383,7 +420,9 @@ class RefittingTool():
     def process_parts(self):
         """ calculate parts """
 
-        for part in self.parts:
+        for idx, part in enumerate(self.parts):
+            if idx % 100 == 0:
+                self._pump_ui()
             if part["origin"] != 0 and part["target"] != 0:
                 self.calculate_refitting(part)
 
@@ -540,12 +579,14 @@ class RefittingTool():
         """ select default values for column combo boxes """
 
         for key in FIELDS_DEFAULT:
-            widget = self.parent.dlg.tabWidgetMain.widget(2).findChild(QComboBox, key)
+            widget = self.parent.dlg.tabWidgetMain.widget(3).findChild(QComboBox, key)
             widget.setCurrentText(FIELDS_DEFAULT[key])
 
 
     def write_csv(self):
         """ write dict as csv file """
+
+        self._pump_ui()
 
         # save excel sheet as csv
         dir_name = os.path.dirname(self.parent.dlg.refitting_excel.filePath())
@@ -569,6 +610,7 @@ class RefittingTool():
                 writer.writeheader()
             writer.writerows(self.table)
 
+            self._pump_ui()
             self.parent.dlg.messageBar.pushMessage(f"Refittings done successfully, results saved to file '{file}'", level=Qgis.Success)
 
             return os.path.dirname(file)
@@ -588,11 +630,14 @@ class RefittingTool():
     def create_point_layer(self, path, group):
         """ create line layer """
 
+        self._pump_ui()
         layer = self.utils.create_vector_layer("points " + group.name(), "point", group, "&field=id:integer&field=color:string(7)")
 
         layer.startEditing()
         i=0
         for str_pieza in self.points:
+            if i % 200 == 0:
+                self._pump_ui()
             fields = QgsFields()
             fields.append(QgsField("id", QMetaType.Int))
             fields.append(QgsField("color", QMetaType.QString))
@@ -605,12 +650,14 @@ class RefittingTool():
             layer.addFeature(feature)
             i+=1
         layer.commitChanges()
+        self._pump_ui()
 
         symbology_path = os.path.join(self.parent.utils.get_path_qml(), "refitting_points.qml")
         layer.loadNamedStyle(symbology_path)
         #layer.triggerRepaint()
 
         self.utils.save_layer_gpkg(layer, path)
+        self._pump_ui()
 
         self.parent.iface.setActiveLayer(layer)
         self.parent.iface.zoomToActiveLayer()
@@ -619,11 +666,14 @@ class RefittingTool():
     def create_line_layer(self, path, group):
         """ create point layer """
 
+        self._pump_ui()
         layer = self.utils.create_vector_layer("lines " + group.name(), "linestring", group, "&field=origin:integer&field=target:integer&field=color:string(7)&field=class:integer")
 
         layer.startEditing()
         i=0
         for line in self.lines:
+            if i % 200 == 0:
+                self._pump_ui()
             fields = QgsFields()
             fields.append(QgsField("origin", QMetaType.Int))
             fields.append(QgsField("target", QMetaType.Int))
@@ -637,6 +687,7 @@ class RefittingTool():
             layer.addFeature(feature)
             i+=1
         layer.commitChanges()
+        self._pump_ui()
 
         #symbology_path = os.path.join(self.parent.utils.get_path_qml(), "refitting_lines.qml")
         #layer.loadNamedStyle(symbology_path)
@@ -645,6 +696,7 @@ class RefittingTool():
         self.categorize_symbology(layer)
 
         self.utils.save_layer_gpkg(layer, path)
+        self._pump_ui()
 
 
     def categorize_symbology(self, layer):
@@ -658,6 +710,7 @@ class RefittingTool():
         unique_values = layer.uniqueValues(layer.fields().indexFromName(target_field))
 
         for val in sorted(unique_values):
+            self._pump_ui()
             # Get the color value from the "color" field for this specific class fetching first feature that matches this class
             req = QgsFeatureRequest().setFilterExpression(f'"{target_field}" = \'{val}\'')
             feature = next(layer.getFeatures(req), None)
