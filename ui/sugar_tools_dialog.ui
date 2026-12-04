@@ -689,6 +689,12 @@
              </item>
              <item row="5" column="1">
               <widget class="QgsDoubleSpinBox" name="anchorpoint_angle_db">
+               <property name="enabled">
+                <bool>true</bool>
+               </property>
+               <property name="readOnly">
+                <bool>true</bool>
+               </property>
                <property name="decimals">
                 <number>2</number>
                </property>
@@ -905,8 +911,8 @@
               <rect>
                <x>0</x>
                <y>0</y>
-               <width>98</width>
-               <height>28</height>
+               <width>202</width>
+               <height>251</height>
               </rect>
              </property>
             </widget>

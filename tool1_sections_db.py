@@ -481,7 +481,7 @@ class SectionsDbTool():
             #self.add_3d_layer_as_2d(vlayer_rotated, sec, layer_type, folder_name)
 
             # debug: show planta rotated
-            # QgsProject.instance().addMapLayer(vlayer_rotated)
+            QgsProject.instance().addMapLayer(vlayer_rotated)
 
             vlayer_rotated_2d = self.layer_3d_to_2d(vlayer_rotated, sec)
             if vlayer_rotated:
@@ -518,11 +518,25 @@ class SectionsDbTool():
         """
         self._pump_ui()
         angle = self.get_angle()
+
+        # define rotate origin
         origin_x = self.parent.dlg.anchorpoint_x1_db.value()
         origin_y = self.parent.dlg.anchorpoint_y1_db.value()
         if angle > 90:
             origin_x = self.parent.dlg.anchorpoint_x2_db.value()
             origin_y = self.parent.dlg.anchorpoint_y2_db.value()
+
+        print("angle before", angle)
+
+        # define rotate angle
+        if angle > 135:
+            angle = 360-(180-angle)
+        elif angle > 90:
+            angle = angle-90
+        elif angle > 45:
+            angle = 360-(90-angle)
+
+        print("angle after", angle)
 
         params = {
             'INPUT': layer,
