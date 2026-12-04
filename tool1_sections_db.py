@@ -425,7 +425,8 @@ class SectionsDbTool():
                 if self.parent.dlg.exclude_duplicated_points_db.isChecked():
                     where_query += " AND bol_duplicado = false"
 
-                self.import_dblayer(layer_type, where_query)
+                if not self.import_dblayer(layer_type, where_query):
+                    return False
 
             if self.parent.dlg.radioBlocks_db.isChecked() or self.parent.dlg.radioPointsBlocks_db.isChecked():
                 # blocks
@@ -433,21 +434,22 @@ class SectionsDbTool():
                 where_query = f" cod_tnivel = '{layer_type}'"
                 where_query += " AND nom_nivel LIKE '%bl' AND dib_pieza is not NULL "
 
-                self.import_dblayer(layer_type, where_query)
+                if not self.import_dblayer(layer_type, where_query):
+                    return False
+
+            # close dialog
+            self.parent.dlg.messageBar.pushMessage("Sections created successfully.", level=Qgis.Success, duration=5)
+            self.parent.dlg.close()
 
         finally:
             self.parent.spinner.stop()
-            self.parent.dlg.messageBar.pushMessage("Sections created successfully.", level=Qgis.Success, duration=5)
-
-            # close dialog
-            self.parent.dlg.close()
 
 
     def import_dblayer(self, layer_type, where_query):
         """ import layers from database """
 
         if self.parent.dlg.radioDistOblique_db.isChecked() and self.get_angle() == False:
-            return
+            return False
 
         if self.parent.dlg.radioDistOblique_db.isChecked():
             where_query = self.limit_projection_anchor(where_query)
@@ -476,12 +478,16 @@ class SectionsDbTool():
                 folder_name = self.slice_layer_oblique(sec, vlayer_planta, layer_type, False)
             vlayer_sec = self.create_dblayer(sec, where_query, layer_type, "3d")
             vlayer_rotated = self.layer_rotate(vlayer_sec)
-            self.add_3d_layer_as_2d(vlayer_rotated, sec, layer_type, folder_name)
+            #self.add_3d_layer_as_2d(vlayer_rotated, sec, layer_type, folder_name)
 
             # debug: show planta rotated
             # QgsProject.instance().addMapLayer(vlayer_rotated)
 
-            return
+            vlayer_rotated_2d = self.layer_3d_to_2d(vlayer_rotated, sec)
+            if vlayer_rotated:
+                self.slice_layer_oblique(sec, vlayer_rotated_2d, layer_type, "2d")
+
+            return True
 
         if self.parent.dlg.section_ew_db.isChecked():
             vlayer_ew = self.create_dblayer("EW", where_query, layer_type)
@@ -502,6 +508,8 @@ class SectionsDbTool():
             vlayer_ns_neg = self.create_dblayer("NS", where_query, layer_type)
             if vlayer_ns_neg:
                 self.slice_layer_ortho("NS_NEG", vlayer_ns_neg, layer_type)
+
+        return True
 
 
     def layer_rotate(self, layer):
@@ -571,7 +579,38 @@ class SectionsDbTool():
             if blocks_layer:
                 self.utils_3d.create_polygon_3d(blocks_layer, layer2d, path)
 
+        return layer2d
 
+
+    def layer_3d_to_2d(self, layer3d, section_type):
+        """
+        Converts a pointz layer into a point layer using x or y coord together with the z coord.
+        """
+        self._pump_ui()
+
+        if section_type == 'EW':
+            expr = "make_point(x($geometry), z($geometry))"
+        elif section_type == 'NS':
+            expr = "make_point(y($geometry), z($geometry))"
+        else:
+            raise ValueError(f"Invalid section_type={section_type}. Expected 'EW' or 'NS'.")
+        result = processing.run(
+            "native:geometrybyexpression",
+            {
+                "INPUT": layer3d,
+                "OUTPUT_GEOMETRY": 2,
+                "WITH_Z": False,
+                "WITH_M": False,
+                "EXPRESSION": expr,
+                "OUTPUT": "memory:",
+            }, 
+            feedback=self._make_feedback()
+        )
+
+        self._pump_ui()
+
+        layer2d = result["OUTPUT"]
+        layer2d.setName(f"{layer3d.name()}")
         return layer2d
 
 
