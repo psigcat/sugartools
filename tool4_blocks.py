@@ -310,7 +310,7 @@ class BlocksTool():
                 self.parent.spinner.stop()
 
             # close dialog
-            self.parent.dlg.close()
+            #self.parent.dlg.close()
 
 
     def get_convex_hull(self):

@@ -319,7 +319,7 @@ class RefittingTool():
                 self.parent.spinner.stop()
 
             # close dialog
-            self.parent.dlg.close()
+            #self.parent.dlg.close()
 
 
     def read_parts(self):

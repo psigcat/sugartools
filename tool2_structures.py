@@ -159,7 +159,7 @@ class StructuresTool():
                 self.parent.spinner.stop()
 
             # close dialog
-            self.parent.dlg.close()
+            #self.parent.dlg.close()
 
 
     def create_structures_2d(self, name):

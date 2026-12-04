@@ -312,7 +312,7 @@ class SectionsTool():
         #self.fill_layout()
 
         # close dialog
-        self.parent.dlg.close()
+        #self.parent.dlg.close()
 
 
     def has_matches(self, active_layer, expression):

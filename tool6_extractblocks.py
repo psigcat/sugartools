@@ -103,7 +103,7 @@ class ExtractblocksTool():
                 self.parent.spinner.stop()
 
             # close dialog
-            self.parent.dlg.close()
+            #self.parent.dlg.close()
 
 
     def add_features(self, id_bloque, ua, position):

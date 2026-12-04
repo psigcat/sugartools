@@ -138,7 +138,7 @@ class RelblocksTool():
                 self.parent.spinner.stop()
 
             # close dialog
-            self.parent.dlg.close()
+            #self.parent.dlg.close()
 
 
     def write_feature(self, id, ua, position):
