@@ -395,7 +395,6 @@ class SectionsDbTool():
 
     def process_dblayer(self):
         """ process layer options """
-
         if not self.utils.check_mandatory_fields(FIELDS_MANDATORY):
             return False
 
@@ -403,12 +402,13 @@ class SectionsDbTool():
         if is_points and not self.utils.check_mandatory_fields(["symbology_db"]):
             return False
 
+        canvas = self.parent.iface.mapCanvas()
+        canvas.freeze(True)
         self.parent.spinner.start()
         self._pump_ui()
 
         try:
             self.workspace_path = self.get_workspace()
-
             if is_points:
                 # points
                 layer_type = 'UA'
@@ -443,6 +443,8 @@ class SectionsDbTool():
 
         finally:
             self.parent.spinner.stop()
+            canvas.freeze(False)
+            canvas.refresh()
 
 
     def import_dblayer(self, layer_type, where_query):
