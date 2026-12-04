@@ -3,7 +3,7 @@ name=Sugar Tools
 qgisMinimumVersion=3.38
 qgisMaximumVersion=4.99
 description=Aqueological tools for QGIS
-version=0.2.52
+version=0.2.53
 author=PSIG
 email=geraldo@servus.at
 license=GPL-3.0-or-later
@@ -26,6 +26,7 @@ supportsQt6=True
 plugin_dependencies=qpip,Append Features to Layer
 
 changelog=
+	0.2.53 - deactivate closing of dialog when finished (#73), limit reprojected oblique points (#69)
 	0.2.52 - waiting spinner instead of progress bar for all tabs (#72)
 	0.2.51 - oblique blocks in 3d (#69)
 	0.2.50 - fix rotation of oblique sections: use x/y original for rotating, but x or y together with z for projection (#69)
