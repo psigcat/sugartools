@@ -398,6 +398,12 @@ class SectionsDbTool():
         if not self.utils.check_mandatory_fields(FIELDS_MANDATORY):
             return False
 
+        if self.parent.dlg.radioDistOblique_db.isChecked() and self.parent.dlg.anchorpoint_x1_db.value() >= self.parent.dlg.anchorpoint_x2_db.value():
+            self.parent.dlg.messageBar.pushMessage(
+                    f"Anchor point X2 has to be bigger than X1:", level=Qgis.Warning, duration=3
+                )
+            return False
+
         is_points = self.parent.dlg.radioPoints_db.isChecked() or self.parent.dlg.radioPointsBlocks_db.isChecked()
         if is_points and not self.utils.check_mandatory_fields(["symbology_db"]):
             return False
@@ -453,9 +459,7 @@ class SectionsDbTool():
         if self.parent.dlg.radioDistOblique_db.isChecked() and self.get_angle() == False:
             return False
 
-        if self.parent.dlg.radioDistOblique_db.isChecked():
-            where_query = self.limit_projection_anchor(where_query)
-        else:
+        if not self.parent.dlg.radioDistOblique_db.isChecked():
             where_query = self.limit_projection(where_query)
 
         self._pump_ui()
@@ -464,7 +468,7 @@ class SectionsDbTool():
         if not self.create_baselayer(where_query, layer_type):
             return False
 
-        if not self.parent.dlg.radioDistOblique_db.isChecked() or (self.parent.dlg.radioDistOblique_db.isChecked() and self.parent.dlg.radioPoints_db.isChecked()):
+        if not self.parent.dlg.radioDistOblique_db.isChecked() or (self.parent.dlg.radioDistOblique_db.isChecked() and (self.parent.dlg.radioPoints_db.isChecked() or self.parent.dlg.radioPointsBlocks_db.isChecked())):
             if not self.create_planta(where_query, layer_type):
                 return False
 
@@ -475,11 +479,13 @@ class SectionsDbTool():
             if (angle > 45 and angle <= 135):
                 sec = "NS"
 
+            where_query = self.limit_projection_anchor(where_query)
             vlayer_planta = self.create_dblayer(sec, where_query, layer_type, "3d")
             if vlayer_planta:
-                folder_name = self.slice_layer_oblique(sec, vlayer_planta, layer_type, False)
-            vlayer_sec = self.create_dblayer(sec, where_query, layer_type, "3d")
-            vlayer_rotated = self.layer_rotate(vlayer_sec)
+                sliced_layer = self.slice_layer_oblique(sec, vlayer_planta, layer_type, False)
+
+            # vlayer_sec = self.create_dblayer(sec, where_query, layer_type, "3d")
+            vlayer_rotated = self.layer_rotate(sliced_layer)
             #self.add_3d_layer_as_2d(vlayer_rotated, sec, layer_type, folder_name)
 
             # debug: show planta rotated
@@ -829,6 +835,8 @@ class SectionsDbTool():
             coords = f"{coord1}, {COORDZ}"
             layer_type_name = "Bl"
 
+        print(where_query)
+
         vlayer_query = f"""
             SELECT *, make_point({coords}) AS geometry 
             FROM "{TABLE_NAME}_{layer_type}" 
@@ -848,6 +856,7 @@ class SectionsDbTool():
             return False
 
         self._pump_ui()
+        print(vlayer.name(), vlayer.featureCount())
         return vlayer
 
 
@@ -1139,7 +1148,7 @@ class SectionsDbTool():
 
 
     def slice_layer_oblique(self, section_type, layer, layer_type, apply_symbology=True):
-        """Creates a single slice as memory layers based on an oblique baseline."""
+        """Creates a single slice as memory layer based on an oblique baseline."""
         if not self.is_anchor_points():
             self.parent.dlg.messageBar.pushMessage("You must specify anchor points.", level=Qgis.Critical, duration=3)
             return
@@ -1178,9 +1187,9 @@ class SectionsDbTool():
         if not features:
             return None
 
-        name = "Azdo_oblicua"
+        name = f"{layer_type_name}_oblicua"
         if apply_symbology:
-            name = f"{layer_type_name}_oblicua"
+            name = "Azdo_oblicua"
         layer_name = f"{name}_{int(step)}_from_X{int(x1)}_Y{int(y1)}"
         if self.is_anchor_points():
             layer_name += f"_to_X{int(x2)}_Y{int(y2)}"
@@ -1213,4 +1222,4 @@ class SectionsDbTool():
             if blocks_layer:
                 self.utils_3d.create_polygon_3d(blocks_layer, mem_layer, slice_save_path)
 
-        return folder_name
+        return mem_layer
