@@ -468,9 +468,9 @@ class SectionsDbTool():
         if not self.create_baselayer(where_query, layer_type):
             return False
 
-        if not self.parent.dlg.radioDistOblique_db.isChecked() or (self.parent.dlg.radioDistOblique_db.isChecked() and (self.parent.dlg.radioPoints_db.isChecked() or self.parent.dlg.radioPointsBlocks_db.isChecked())):
-            if not self.create_planta(where_query, layer_type):
-                return False
+        #if not self.parent.dlg.radioDistOblique_db.isChecked() or (self.parent.dlg.radioDistOblique_db.isChecked() and (self.parent.dlg.radioPoints_db.isChecked() or self.parent.dlg.radioPointsBlocks_db.isChecked())):
+        if not self.create_planta(where_query, layer_type):
+            return False
 
         if self.parent.dlg.radioDistOblique_db.isChecked():
             # oblique
@@ -484,16 +484,14 @@ class SectionsDbTool():
             if vlayer_planta:
                 sliced_layer = self.slice_layer_oblique(sec, vlayer_planta, layer_type, False)
 
-            # vlayer_sec = self.create_dblayer(sec, where_query, layer_type, "3d")
             vlayer_rotated = self.layer_rotate(sliced_layer)
-            #self.add_3d_layer_as_2d(vlayer_rotated, sec, layer_type, folder_name)
 
             # debug: show planta rotated
             QgsProject.instance().addMapLayer(vlayer_rotated)
 
             vlayer_rotated_2d = self.layer_3d_to_2d(vlayer_rotated, sec)
             if vlayer_rotated:
-                self.slice_layer_oblique(sec, vlayer_rotated_2d, layer_type, "2d")
+                self.slice_layer_oblique(sec, vlayer_rotated_2d, layer_type)
 
             return True
 
@@ -534,7 +532,7 @@ class SectionsDbTool():
             origin_x = self.parent.dlg.anchorpoint_x2_db.value()
             origin_y = self.parent.dlg.anchorpoint_y2_db.value()
 
-        print("angle before", angle)
+        #print("angle before", angle)
 
         # define rotate angle
         if angle > 135:
@@ -544,7 +542,7 @@ class SectionsDbTool():
         elif angle > 45:
             angle = 360-(90-angle)
 
-        print("angle after", angle)
+        #print("angle after", angle)
 
         params = {
             'INPUT': layer,
@@ -559,49 +557,6 @@ class SectionsDbTool():
         layer_rotated.setName(f"{layer.name()}{EXT_ROTATED}")
 
         return layer_rotated
-
-
-    def add_3d_layer_as_2d(self, layer3d, section_type, layer_type, folder_name, apply_symbology=True):
-        """
-        Converts a pointz layer into a point layer using x or y coord together with the z coord.
-        """
-        self._pump_ui()
-        if section_type == 'EW':
-            expr = "make_point(x($geometry), z($geometry))"
-        elif section_type == 'NS':
-            expr = "make_point(y($geometry), z($geometry))"
-        else:
-            raise ValueError(f"Invalid section_type={section_type}. Expected 'EW' or 'NS'.")
-
-        result = processing.run(
-            "native:geometrybyexpression",
-            {
-                "INPUT": layer3d,
-                "OUTPUT_GEOMETRY": 2,
-                "WITH_Z": False,
-                "WITH_M": False,
-                "EXPRESSION": expr,
-                "OUTPUT": "memory:",
-            }, 
-            feedback=self._make_feedback()
-        )
-        self._pump_ui()
-
-        layer2d = result["OUTPUT"]
-        layer2d.setName(f"{layer3d.name()}")
-
-        path = os.path.join(self.workspace_path, folder_name)
-        self.utils.save_layer_gpkg(layer2d, path)
-
-        if layer_type == 'UA':
-            QgsProject.instance().addMapLayer(layer2d, True)
-            self.apply_symbology(layer2d, path)
-        elif layer_type == 'FO':
-            blocks_layer = self.get_blocks(layer2d, path)
-            if blocks_layer:
-                self.utils_3d.create_polygon_3d(blocks_layer, layer2d, path)
-
-        return layer2d
 
 
     def layer_3d_to_2d(self, layer3d, section_type):
@@ -759,6 +714,8 @@ class SectionsDbTool():
 
         # self.parent.dlg.messageBar.pushMessage("Planta created successfully.", level=Qgis.Success, duration=5)
 
+        print("Planta created", points_layer.name())
+
         return True
 
 
@@ -835,8 +792,6 @@ class SectionsDbTool():
             coords = f"{coord1}, {COORDZ}"
             layer_type_name = "Bl"
 
-        print(where_query)
-
         vlayer_query = f"""
             SELECT *, make_point({coords}) AS geometry 
             FROM "{TABLE_NAME}_{layer_type}" 
@@ -856,7 +811,6 @@ class SectionsDbTool():
             return False
 
         self._pump_ui()
-        print(vlayer.name(), vlayer.featureCount())
         return vlayer
 
 
@@ -1220,6 +1174,13 @@ class SectionsDbTool():
         elif layer_type == 'FO':
             blocks_layer = self.get_blocks(mem_layer, slice_save_path)
             if blocks_layer:
-                self.utils_3d.create_polygon_3d(blocks_layer, mem_layer, slice_save_path)
+                if apply_symbology:
+                    self.create_blocks(mem_layer, slice_save_path)
+                else:
+                    self.utils_3d.create_polygon_3d(blocks_layer, mem_layer, slice_save_path)
+
+        # self.parent.dlg.messageBar.pushMessage("Oblique section created successfully.", level=Qgis.Success, duration=5)
+
+        print("Oblique section created", mem_layer.name())
 
         return mem_layer
