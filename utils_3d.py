@@ -14,15 +14,16 @@ class utils_3d:
 		self.parent = parent
 
 
-	def create_polygon_3d(self, blocks2d_layer, points_layer, path, group=None):
+	def create_polygon_3d(self, blocks2d_layer, points_layer, path, group_name=False):
 		""" create polygon 3d and visualize """
 
 		# create 3d layer 
 		polygon_layer_uri = "MultiPolygonZ?crs=epsg:25831&field=dib_pieza:string(10)"
 		polygon_layer = QgsVectorLayer(polygon_layer_uri, blocks2d_layer.name(), "memory")
 		polygon_layer.setCrs(QgsCoordinateReferenceSystem("EPSG:25831"))
-		QgsProject.instance().addMapLayer(polygon_layer, group==None)
-		if group:
+		QgsProject.instance().addMapLayer(polygon_layer, group_name==False)
+		if group_name:
+			group = self.get_or_make_group(group_name)
 			group.addChildNode(QgsLayerTreeLayer(polygon_layer))
 
 		#i = 0
@@ -152,3 +153,14 @@ class utils_3d:
 		symbology_path = os.path.join(self.parent.utils.get_path_qml(), "blocks.qml")
 		layer.loadNamedStyle(symbology_path)
 		layer.triggerRepaint()
+
+
+	def get_or_make_group(self, group_name, parent=QgsProject.instance().layerTreeRoot()):
+		""" get group from layer tree or create new if it doesn't exist """
+
+		group = parent.findGroup(group_name)
+		if not group:
+			group = parent.insertGroup(0, group_name)
+			group.setExpanded(False)
+
+		return group

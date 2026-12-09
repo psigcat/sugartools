@@ -459,7 +459,11 @@ class SectionsDbTool():
         if self.parent.dlg.radioDistOblique_db.isChecked() and self.get_angle() == False:
             return False
 
-        if not self.parent.dlg.radioDistOblique_db.isChecked():
+        group_name = False
+        if self.parent.dlg.radioDistOblique_db.isChecked():
+            if self.parent.dlg.radioPointsBlocks_db.isChecked():
+                group_name = "points and blocks"
+        else:
             where_query = self.limit_projection(where_query)
 
         self._pump_ui()
@@ -468,9 +472,9 @@ class SectionsDbTool():
         if not self.create_baselayer(where_query, layer_type):
             return False
 
-        #if not self.parent.dlg.radioDistOblique_db.isChecked() or (self.parent.dlg.radioDistOblique_db.isChecked() and (self.parent.dlg.radioPoints_db.isChecked() or self.parent.dlg.radioPointsBlocks_db.isChecked())):
-        if not self.create_planta(where_query, layer_type):
-            return False
+        if not self.parent.dlg.radioDistOblique_db.isChecked() or (self.parent.dlg.radioDistOblique_db.isChecked() and (self.parent.dlg.radioPoints_db.isChecked() or self.parent.dlg.radioPointsBlocks_db.isChecked())):
+            if not self.create_planta(where_query, layer_type, group_name):
+                return False
 
         if self.parent.dlg.radioDistOblique_db.isChecked():
             # oblique
@@ -482,16 +486,24 @@ class SectionsDbTool():
             where_query = self.limit_projection_anchor(where_query)
             vlayer_planta = self.create_dblayer(sec, where_query, layer_type, "3d")
             if vlayer_planta:
-                sliced_layer = self.slice_layer_oblique(sec, vlayer_planta, layer_type, False)
+                if group_name:
+                    group_name = f"Selected {group_name}"
+                sliced_layer = self.slice_layer_oblique(sec, vlayer_planta, layer_type, group_name, False)
 
             vlayer_rotated = self.layer_rotate(sliced_layer)
 
-            # debug: show planta rotated
-            QgsProject.instance().addMapLayer(vlayer_rotated)
+            if self.parent.dlg.debug_rotation.isChecked():
+                self.utils.save_layer_gpkg(vlayer_rotated, self.workspace_path)
+                QgsProject.instance().addMapLayer(vlayer_rotated, group_name == False)
+                if group_name:
+                    group = self.get_or_make_group(f"Rotated {group_name}")
+                    group.addLayer(vlayer_rotated)
 
             vlayer_rotated_2d = self.layer_3d_to_2d(vlayer_rotated, sec)
-            if vlayer_rotated:
-                self.slice_layer_oblique(sec, vlayer_rotated_2d, layer_type)
+            if vlayer_rotated:                
+                if group_name:
+                    group_name = f"Reprojected {group_name}"
+                self.slice_layer_oblique(sec, vlayer_rotated_2d, layer_type, group_name)
 
             return True
 
@@ -532,8 +544,6 @@ class SectionsDbTool():
             origin_x = self.parent.dlg.anchorpoint_x2_db.value()
             origin_y = self.parent.dlg.anchorpoint_y2_db.value()
 
-        #print("angle before", angle)
-
         # define rotate angle
         if angle > 135:
             angle = 360-(180-angle)
@@ -541,8 +551,6 @@ class SectionsDbTool():
             angle = angle-90
         elif angle > 45:
             angle = 360-(90-angle)
-
-        #print("angle after", angle)
 
         params = {
             'INPUT': layer,
@@ -555,6 +563,9 @@ class SectionsDbTool():
         self._pump_ui()
         layer_rotated = result['OUTPUT']
         layer_rotated.setName(f"{layer.name()}{EXT_ROTATED}")
+
+        # self.parent.dlg.messageBar.pushMessage("Layer rotated.", level=Qgis.Success, duration=5)
+        print("Layer rotated", layer_rotated.name(), angle, f"{origin_x},{origin_y}")
 
         return layer_rotated
 
@@ -666,7 +677,7 @@ class SectionsDbTool():
         return True
 
 
-    def create_planta(self, where_query, layer_type):
+    def create_planta(self, where_query, layer_type, group_name=False):
         """ create planta with all points and x/y projection """
 
         self._pump_ui()
@@ -697,23 +708,28 @@ class SectionsDbTool():
         self.utils.save_layer_gpkg(points_layer, self.workspace_path)
         self._pump_ui()
 
+        if group_name:
+            group_name = f"Selected {group_name}"
+
         if layer_type == 'UA':
             self.apply_symbology(points_layer, self.workspace_path)
-            QgsProject.instance().addMapLayer(points_layer, True)
+            QgsProject.instance().addMapLayer(points_layer, group_name == False)
+            if group_name:
+                group = self.get_or_make_group(group_name)
+                group.addLayer(points_layer)
             self.parent.iface.setActiveLayer(points_layer)
         elif layer_type == 'FO':
             blocks2d_layer = QgsVectorLayer(points_layer_uri, f"Planta {layer_type}", "virtual")
             blocks2d_layer.setCrs(QgsCoordinateReferenceSystem("EPSG:25831"))
             blocks_layer = self.get_blocks(points_layer, self.workspace_path)
             if blocks_layer:
-                self.utils_3d.create_polygon_3d(blocks_layer, points_layer, self.workspace_path)
+                self.utils_3d.create_polygon_3d(blocks_layer, points_layer, self.workspace_path, group_name)
                 self.parent.iface.setActiveLayer(blocks_layer)
 
         self.parent.iface.zoomToActiveLayer()
         self._pump_ui()
 
         # self.parent.dlg.messageBar.pushMessage("Planta created successfully.", level=Qgis.Success, duration=5)
-
         print("Planta created", points_layer.name())
 
         return True
@@ -1101,7 +1117,7 @@ class SectionsDbTool():
         self.parent.dlg.anchorpoint_y2_db.clear()
 
 
-    def slice_layer_oblique(self, section_type, layer, layer_type, apply_symbology=True):
+    def slice_layer_oblique(self, section_type, layer, layer_type, group_name=False, apply_symbology=True):
         """Creates a single slice as memory layer based on an oblique baseline."""
         if not self.is_anchor_points():
             self.parent.dlg.messageBar.pushMessage("You must specify anchor points.", level=Qgis.Critical, duration=3)
@@ -1166,7 +1182,11 @@ class SectionsDbTool():
         self._pump_ui()
 
         if layer_type == 'UA':
-            QgsProject.instance().addMapLayer(mem_layer, True)
+            QgsProject.instance().addMapLayer(mem_layer, group_name==False)
+            if group_name:
+                group = self.get_or_make_group(group_name)
+                group.addChildNode(QgsLayerTreeLayer(mem_layer))
+
             if apply_symbology:
                 self.apply_symbology(mem_layer, slice_save_path)
             else:
@@ -1177,10 +1197,9 @@ class SectionsDbTool():
                 if apply_symbology:
                     self.create_blocks(mem_layer, slice_save_path)
                 else:
-                    self.utils_3d.create_polygon_3d(blocks_layer, mem_layer, slice_save_path)
+                    self.utils_3d.create_polygon_3d(blocks_layer, mem_layer, slice_save_path, group_name)
 
         # self.parent.dlg.messageBar.pushMessage("Oblique section created successfully.", level=Qgis.Success, duration=5)
-
         print("Oblique section created", mem_layer.name())
 
         return mem_layer
