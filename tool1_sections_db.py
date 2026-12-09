@@ -472,39 +472,13 @@ class SectionsDbTool():
         if not self.create_baselayer(where_query, layer_type):
             return False
 
-        if not self.parent.dlg.radioDistOblique_db.isChecked() or (self.parent.dlg.radioDistOblique_db.isChecked() and (self.parent.dlg.radioPoints_db.isChecked() or self.parent.dlg.radioPointsBlocks_db.isChecked())):
+        if not self.parent.dlg.radioDistOblique_db.isChecked() or (self.parent.dlg.radioDistOblique_db.isChecked() and (self.parent.dlg.radioPoints_db.isChecked() or (self.parent.dlg.radioPointsBlocks_db.isChecked() and layer_type == 'UA'))):
+
             if not self.create_planta(where_query, layer_type, group_name):
                 return False
 
         if self.parent.dlg.radioDistOblique_db.isChecked():
-            # oblique
-            angle = self.get_angle()
-            sec = "EW"
-            if (angle > 45 and angle <= 135):
-                sec = "NS"
-
-            where_query = self.limit_projection_anchor(where_query)
-            vlayer_planta = self.create_dblayer(sec, where_query, layer_type, "3d")
-            if vlayer_planta:
-                if group_name:
-                    group_name = f"Selected {group_name}"
-                sliced_layer = self.slice_layer_oblique(sec, vlayer_planta, layer_type, group_name, False)
-
-            vlayer_rotated = self.layer_rotate(sliced_layer)
-
-            if self.parent.dlg.debug_rotation.isChecked():
-                self.utils.save_layer_gpkg(vlayer_rotated, self.workspace_path)
-                QgsProject.instance().addMapLayer(vlayer_rotated, group_name == False)
-                if group_name:
-                    group = self.get_or_make_group(f"Rotated {group_name}")
-                    group.addLayer(vlayer_rotated)
-
-            vlayer_rotated_2d = self.layer_3d_to_2d(vlayer_rotated, sec)
-            if vlayer_rotated:                
-                if group_name:
-                    group_name = f"Reprojected {group_name}"
-                self.slice_layer_oblique(sec, vlayer_rotated_2d, layer_type, group_name)
-
+            self.create_oblique(layer_type, where_query, group_name)
             return True
 
         if self.parent.dlg.section_ew_db.isChecked():
@@ -526,6 +500,39 @@ class SectionsDbTool():
             vlayer_ns_neg = self.create_dblayer("NS", where_query, layer_type)
             if vlayer_ns_neg:
                 self.slice_layer_ortho("NS_NEG", vlayer_ns_neg, layer_type)
+
+        return True
+
+
+    def create_oblique(self, layer_type, where_query, group_name):
+        """Create oblique sections."""
+        angle = self.get_angle()
+        sec = "EW"
+        if (angle > 45 and angle <= 135):
+            sec = "NS"
+
+        where_query = self.limit_projection_anchor(where_query)
+        vlayer_planta = self.create_dblayer(sec, where_query, layer_type, "3d")
+        if vlayer_planta:
+            layer_group_name = group_name
+            if group_name:
+                layer_group_name = f"Selected {group_name}"
+            sliced_layer = self.slice_layer_oblique(sec, vlayer_planta, layer_type, layer_group_name, False)
+
+        vlayer_rotated = self.layer_rotate(sliced_layer)
+
+        if self.parent.dlg.debug_rotation.isChecked():
+            self.utils.save_layer_gpkg(vlayer_rotated, self.workspace_path)
+            QgsProject.instance().addMapLayer(vlayer_rotated, group_name == False)
+            if group_name:
+                group = self.get_or_make_group(f"Rotated {group_name}")
+                group.addLayer(vlayer_rotated)
+
+        vlayer_rotated_2d = self.layer_3d_to_2d(vlayer_rotated, sec)
+        if vlayer_rotated_2d:                
+            if group_name:
+                layer_group_name = f"Reprojected {group_name}"
+            self.slice_layer_oblique(sec, vlayer_rotated_2d, layer_type, layer_group_name)
 
         return True
 
@@ -1195,7 +1202,10 @@ class SectionsDbTool():
             blocks_layer = self.get_blocks(mem_layer, slice_save_path)
             if blocks_layer:
                 if apply_symbology:
-                    self.create_blocks(mem_layer, slice_save_path)
+                    group = QgsProject.instance().layerTreeRoot()
+                    if group_name:
+                        group = self.get_or_make_group(group_name)
+                    self.create_blocks(mem_layer, slice_save_path, group)
                 else:
                     self.utils_3d.create_polygon_3d(blocks_layer, mem_layer, slice_save_path, group_name)
 
