@@ -1141,6 +1141,11 @@ class SectionsDbTool():
         cos_a = math.cos(angle_rad)
         sin_a = math.sin(angle_rad)
 
+        # Keep the +Y ("above the red line") side positive for both upward and downward slopes
+        if cos_a < 0:
+            sin_a = -sin_a
+            cos_a = -cos_a
+
         if layer_type == 'UA':
             layer_type_name = "Pnt"
         elif layer_type == 'FO':
@@ -1154,8 +1159,8 @@ class SectionsDbTool():
 
         self._pump_ui()
 
-        expr = (f"(-(\"{COORDX}\" - {x1}) * {sin_a} + (\"{COORDY}\" - {y1}) * {cos_a}) >= 0 "
-                f"AND (-(\"{COORDX}\" - {x1}) * {sin_a} + (\"{COORDY}\" - {y1}) * {cos_a}) < {step}")
+        perp_expr = f"(-(\"{COORDX}\" - {x1}) * {sin_a} + (\"{COORDY}\" - {y1}) * {cos_a})"
+        expr = f"{perp_expr} >= 0 AND {perp_expr} < {step}"
         
         request = QgsFeatureRequest().setFilterExpression(expr)
         features = list(layer.getFeatures(request))
@@ -1172,7 +1177,7 @@ class SectionsDbTool():
             layer_name += f"_to_X{int(x2)}_Y{int(y2)}"
 
         if layer.name().endswith(EXT_ROTATED):
-            layer_name +=  EXT_ROTATED
+            layer_name += EXT_ROTATED
 
         uri = f"{wkb_type}?crs={crs_authid}"
         mem_layer = QgsVectorLayer(uri, layer_name, "memory")
