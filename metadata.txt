@@ -3,7 +3,7 @@ name=Sugar Tools
 qgisMinimumVersion=3.38
 qgisMaximumVersion=4.99
 description=Aqueological tools for QGIS
-version=0.2.55
+version=0.2.56
 author=PSIG
 email=geraldo@servus.at
 license=GPL-3.0-or-later
@@ -26,6 +26,7 @@ supportsQt6=True
 plugin_dependencies=qpip,Append Features to Layer
 
 changelog=
+	0.2.56 - always take points from above red line (#69)
 	0.2.55 - add checkbox to activate/deactivate rotated layer, group points&bloques oblique layers (#69)
 	0.2.54 - don't limit plant, show only rotated points, control x2>x1, interchange Azdo by Pnt (#69)
 	0.2.53 - deactivate closing of dialog when finished (#73), limit reprojected oblique points (#69)
